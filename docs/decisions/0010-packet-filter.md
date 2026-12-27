@@ -14,5 +14,6 @@
 - Up to 16384 flows are remembered for each peer and kind. If this node starts more, the ones that have been idle for longest go first. If the peer does, the new ones are refused. Forgetting an old one instead would let the peer keep it after its permission is gone.
 - A UDP flow is forgotten after three minutes of silence, or when the node restarts. Whoever sends first after that counts as the one who has started it, because UDP gives no better sign.
 - TCP connections that this node has started don't survive its restart, unless the other side has permission as well. The filter could assume that whatever it finds is its own. But then a restart would revive connections whose permission had been withdrawn.
+- Protocols without ports, such as GRE, count as a single flow. Once this node sends something with such a protocol to a peer, everything that the peer sends with it is an answer.
 - Later fragments of a packet are accepted without a check, because they contain no ports. They are useless without the first one, which is checked.
 - Linux accepts packets for any of its addresses on any interface. A computer on the same Wi-Fi could therefore reach the mesh address of a node directly. A test showed that it works, and so `meshd` adds the `nftables` rules, and doesn't start without them.

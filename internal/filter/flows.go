@@ -10,7 +10,8 @@ import (
 // flow is a conversation with a peer, seen from this node.
 type flow struct {
 	protocol policy.Protocol
-	// The ports for TCP and UDP. For a ping, local is its identifier. Otherwise zero.
+	// The ports, if the protocol has any. For a ping, local is its identifier. Otherwise
+	// they are zero, so everything with that protocol is a single flow.
 	local, remote uint16
 }
 
