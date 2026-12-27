@@ -1,0 +1,123 @@
+package filter
+
+import (
+	"encoding/binary"
+	"net/netip"
+
+	"meshvpn/internal/policy"
+)
+
+const (
+	ipv4HeaderSize = 20
+	tcpHeaderSize  = 20
+	icmpHeaderSize = 8
+	portsSize      = 4
+
+	tcpSYN = 0x02
+	tcpACK = 0x10
+
+	icmpEchoReply    = 0
+	icmpUnreachable  = 3
+	icmpEchoRequest  = 8
+	icmpTimeExceeded = 11
+	icmpBadParameter = 12
+)
+
+// packet is what the filter needs to know about an IPv4 packet. Members of a mesh have no
+// other addresses.
+type packet struct {
+	source, destination netip.Addr
+	protocol            policy.Protocol
+	// laterFragment is a piece of a larger packet, without the header of the protocol
+	// inside. Nothing below is set for it.
+	laterFragment               bool
+	sourcePort, destinationPort uint16 // For TCP and UDP.
+	tcpFlags                    byte
+	icmpType                    byte
+	icmpID                      uint16
+	payload                     []byte // Whatever follows the IP header.
+}
+
+// parse reads a packet, or the start of one if it comes out of an ICMP error. It returns
+// false if the packet is malformed or lacks something that the filter depends on.
+func parse(data []byte) (packet, bool) {
+	if len(data) < ipv4HeaderSize || data[0]>>4 != 4 {
+		return packet{}, false
+	}
+	headerSize := int(data[0]&0x0f) * 4
+	if headerSize < ipv4HeaderSize || headerSize > len(data) {
+		return packet{}, false
+	}
+	p := packet{
+		source:      netip.AddrFrom4([4]byte(data[12:16])),
+		destination: netip.AddrFrom4([4]byte(data[16:20])),
+		protocol:    policy.Protocol(data[9]),
+		payload:     data[headerSize:],
+	}
+	if offset := int(binary.BigEndian.Uint16(data[6:])&0x1fff) * 8; offset > 0 {
+		p.laterFragment = true
+		// One that overlaps the TCP header could replace flags that have been checked.
+		return p, offset >= tcpHeaderSize
+	}
+	switch p.protocol {
+	case policy.TCP, policy.UDP:
+		if len(p.payload) < portsSize {
+			return packet{}, false
+		}
+		p.sourcePort = binary.BigEndian.Uint16(p.payload)
+		p.destinationPort = binary.BigEndian.Uint16(p.payload[2:])
+		if p.protocol == policy.TCP && len(p.payload) >= tcpHeaderSize {
+			p.tcpFlags = p.payload[13]
+		}
+	case policy.ICMP:
+		if len(p.payload) < icmpHeaderSize {
+			return packet{}, false
+		}
+		p.icmpType = p.payload[0]
+		if p.icmpType == icmpEchoRequest || p.icmpType == icmpEchoReply {
+			p.icmpID = binary.BigEndian.Uint16(p.payload[4:])
+		}
+	}
+	return p, true
+}
+
+// sentFlow returns the flow of a packet that this node sends.
+func (p packet) sentFlow() flow {
+	if p.protocol == policy.ICMP {
+		return flow{protocol: policy.ICMP, local: p.icmpID}
+	}
+	return flow{p.protocol, p.sourcePort, p.destinationPort}
+}
+
+// receivedFlow returns the flow of a packet that arrives.
+func (p packet) receivedFlow() flow {
+	if p.protocol == policy.ICMP {
+		return flow{protocol: policy.ICMP, local: p.icmpID}
+	}
+	return flow{p.protocol, p.destinationPort, p.sourcePort}
+}
+
+// starts reports whether the packet certainly starts a new flow. For protocols without
+// connections there is no telling.
+func (p packet) starts() bool {
+	switch p.protocol {
+	case policy.TCP:
+		return p.tcpFlags&(tcpSYN|tcpACK) == tcpSYN
+	case policy.ICMP:
+		return p.icmpType == icmpEchoRequest
+	}
+	return false
+}
+
+// isSYNACK reports whether the packet accepts a connection that the receiver has started.
+func (p packet) isSYNACK() bool {
+	return p.protocol == policy.TCP && p.tcpFlags&(tcpSYN|tcpACK) == tcpSYN|tcpACK
+}
+
+func (p packet) isError() bool {
+	return p.protocol == policy.ICMP &&
+		(p.icmpType == icmpUnreachable || p.icmpType == icmpTimeExceeded || p.icmpType == icmpBadParameter)
+}
+
+// cause returns the start of the packet that an ICMP error is about.
+func (p packet) cause() []byte { return p.payload[icmpHeaderSize:] }

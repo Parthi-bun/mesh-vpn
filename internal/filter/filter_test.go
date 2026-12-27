@@ -1,0 +1,272 @@
+package filter
+
+import (
+	"encoding/binary"
+	"net/netip"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"meshvpn/internal/noise"
+	"meshvpn/internal/policy"
+)
+
+var (
+	me, them = netip.MustParseAddr("10.90.0.1"), netip.MustParseAddr("10.90.0.2")
+	peerKey  = noise.PublicKey{1}
+)
+
+const (
+	syn    = tcpSYN
+	ack    = tcpACK
+	synAck = tcpSYN | tcpACK
+)
+
+// ip returns an IPv4 packet.
+func ip(source, destination netip.Addr, protocol policy.Protocol, payload []byte) []byte {
+	b := make([]byte, ipv4HeaderSize, ipv4HeaderSize+len(payload))
+	b[0] = 0x45
+	binary.BigEndian.PutUint16(b[2:], uint16(cap(b)))
+	b[9] = byte(protocol)
+	copy(b[12:], source.AsSlice())
+	copy(b[16:], destination.AsSlice())
+	return append(b, payload...)
+}
+
+func tcp(source, destination netip.Addr, from, to uint16, flags byte) []byte {
+	b := make([]byte, tcpHeaderSize)
+	binary.BigEndian.PutUint16(b, from)
+	binary.BigEndian.PutUint16(b[2:], to)
+	b[13] = flags
+	return ip(source, destination, policy.TCP, b)
+}
+
+func udp(source, destination netip.Addr, from, to uint16) []byte {
+	b := make([]byte, 8)
+	binary.BigEndian.PutUint16(b, from)
+	binary.BigEndian.PutUint16(b[2:], to)
+	return ip(source, destination, policy.UDP, b)
+}
+
+func icmp(source, destination netip.Addr, kind byte, id uint16, payload []byte) []byte {
+	b := make([]byte, icmpHeaderSize)
+	b[0] = kind
+	binary.BigEndian.PutUint16(b[4:], id)
+	return ip(source, destination, policy.ICMP, append(b, payload...))
+}
+
+// fragment turns a packet into a piece of a larger one. The offset is in bytes.
+func fragment(packet []byte, offset int) []byte {
+	binary.BigEndian.PutUint16(packet[6:], uint16(offset/8)|0x2000)
+	return packet
+}
+
+// tester is a filter with one peer.
+type tester struct {
+	*testing.T
+	filter *Filter
+}
+
+// run tests a filter whose peer has some permissions, long after the filter was started.
+func run(t *testing.T, test func(t tester), permissions ...policy.Permission) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		x := tester{t, New(me)}
+		x.permit(permissions...)
+		time.Sleep(adoptionPeriod)
+		test(x)
+	})
+}
+
+func (t tester) permit(permissions ...policy.Permission) {
+	t.filter.SetPeers(map[noise.PublicKey]Peer{peerKey: {Address: them, Permissions: permissions}})
+}
+
+func (t tester) send(packet []byte) { t.filter.Outgoing(peerKey, packet) }
+
+func (t tester) expect(want bool, what string, packet []byte) {
+	t.Helper()
+	if got := t.filter.Incoming(peerKey, packet); got != want {
+		t.Errorf("%s: accepted %t, want %t", what, got, want)
+	}
+}
+
+var (
+	ssh  = policy.Permission{Protocol: policy.TCP, First: 22, Last: 22}
+	dns  = policy.Permission{Protocol: policy.UDP, First: 53, Last: 53}
+	ping = policy.Permission{Protocol: policy.ICMP}
+)
+
+func TestDeniedByDefault(t *testing.T) {
+	run(t, func(t tester) {
+		t.expect(false, "SYN", tcp(them, me, 1000, 22, syn))
+		t.expect(false, "TCP data", tcp(them, me, 1000, 22, ack))
+		t.expect(false, "SYN-ACK", tcp(them, me, 1000, 22, synAck))
+		t.expect(false, "UDP", udp(them, me, 1000, 53))
+		t.expect(false, "ping", icmp(them, me, icmpEchoRequest, 1, nil))
+		t.expect(false, "ping reply", icmp(them, me, icmpEchoReply, 1, nil))
+		t.expect(false, "another protocol", ip(them, me, 47, make([]byte, 20)))
+		t.expect(false, "nonsense", []byte{1, 2, 3})
+		if t.filter.Incoming(noise.PublicKey{2}, udp(them, me, 1000, 53)) {
+			t.Error("accepted a packet from an unknown peer")
+		}
+	})
+}
+
+func TestPermissions(t *testing.T) {
+	run(t, func(t tester) {
+		t.expect(true, "SSH", tcp(them, me, 1000, 22, syn))
+		t.expect(true, "SSH data", tcp(them, me, 1000, 22, ack))
+		t.expect(false, "other port", tcp(them, me, 1000, 23, syn))
+		t.expect(false, "allowed port at the wrong end", tcp(them, me, 22, 1000, syn))
+		t.expect(true, "DNS", udp(them, me, 1000, 53))
+		t.expect(false, "SSH over UDP", udp(them, me, 1000, 22))
+		t.expect(true, "ping", icmp(them, me, icmpEchoRequest, 1, nil))
+		t.expect(false, "address behind this node", tcp(them, netip.MustParseAddr("192.168.1.1"), 1000, 22, syn))
+	}, ssh, dns, ping)
+}
+
+func TestAnswers(t *testing.T) {
+	run(t, func(t tester) {
+		t.send(tcp(me, them, 4000, 443, syn))
+		t.expect(true, "SYN-ACK", tcp(them, me, 443, 4000, synAck))
+		t.expect(true, "TCP data", tcp(them, me, 443, 4000, ack))
+		t.expect(false, "data from another port", tcp(them, me, 444, 4000, ack))
+		t.expect(false, "data to another port", tcp(them, me, 443, 4001, ack))
+		t.expect(false, "new connection between the same ports", tcp(them, me, 443, 4000, syn))
+		t.expect(false, "same ports over UDP", udp(them, me, 443, 4000))
+
+		t.send(udp(me, them, 4000, 53))
+		t.expect(true, "UDP answer", udp(them, me, 53, 4000))
+		t.send(icmp(me, them, icmpEchoRequest, 7, nil))
+		t.expect(true, "ping reply", icmp(them, me, icmpEchoReply, 7, nil))
+		t.expect(false, "reply to another ping", icmp(them, me, icmpEchoReply, 8, nil))
+		t.expect(false, "ping with the same identifier", icmp(them, me, icmpEchoRequest, 7, nil))
+	})
+}
+
+// TestMutualPing has both sides use the same identifier.
+func TestMutualPing(t *testing.T) {
+	run(t, func(t tester) {
+		t.send(icmp(me, them, icmpEchoRequest, 7, nil))
+		t.expect(true, "their ping", icmp(them, me, icmpEchoRequest, 7, nil))
+		t.send(icmp(me, them, icmpEchoReply, 7, nil))
+		t.permit()
+		t.expect(true, "their reply", icmp(them, me, icmpEchoReply, 7, nil))
+	}, ping)
+}
+
+// TestWithdrawnPermission changes the rules while connections are open. The answers that
+// this node still sends must not keep one alive that is no longer allowed.
+func TestWithdrawnPermission(t *testing.T) {
+	run(t, func(t tester) {
+		t.expect(true, "SSH", tcp(them, me, 1000, 22, syn))
+		t.send(tcp(me, them, 22, 1000, synAck))
+		t.expect(true, "DNS", udp(them, me, 1000, 53))
+		t.send(udp(me, them, 53, 1000))
+		t.send(tcp(me, them, 4000, 443, syn))
+
+		t.permit(ssh)
+		t.expect(true, "SSH after an unrelated change", tcp(them, me, 1000, 22, ack))
+		t.send(udp(me, them, 53, 1000))
+		t.expect(false, "DNS without permission", udp(them, me, 1000, 53))
+
+		t.permit()
+		t.send(tcp(me, them, 22, 1000, ack))
+		t.expect(false, "SSH without permission", tcp(them, me, 1000, 22, ack))
+		t.expect(true, "answer to our own connection", tcp(them, me, 443, 4000, ack))
+
+		t.permit(ssh)
+		t.expect(true, "SSH once it is allowed again", tcp(them, me, 1000, 22, ack))
+	}, ssh, dns)
+}
+
+// TestFlood has the peer start so many flows that its old connection is forgotten. After
+// its permission is withdrawn, that must not look like one that this node started.
+func TestFlood(t *testing.T) {
+	run(t, func(t tester) {
+		t.expect(true, "SSH", tcp(them, me, 1000, 22, syn))
+		for port := range uint16(maxFlows + 10) {
+			t.expect(true, "DNS", udp(them, me, port, 53))
+		}
+		if n := len(t.filter.peers[peerKey].flows); n != maxFlows {
+			t.Errorf("%d flows are remembered, want %d", n, maxFlows)
+		}
+		t.permit(dns)
+		t.send(tcp(me, them, 22, 1000, ack))
+		t.expect(false, "SSH without permission", tcp(them, me, 1000, 22, ack))
+	}, ssh, dns)
+}
+
+func TestIdleFlowsAreForgotten(t *testing.T) {
+	run(t, func(t tester) {
+		t.send(udp(me, them, 4000, 53))
+		t.send(tcp(me, them, 4000, 443, syn))
+		for range 5 {
+			time.Sleep(otherTimeout - time.Second)
+			t.expect(true, "UDP flow in use", udp(them, me, 53, 4000))
+		}
+		time.Sleep(otherTimeout + time.Second)
+		t.expect(false, "idle UDP flow", udp(them, me, 53, 4000))
+		t.expect(true, "quiet TCP connection", tcp(them, me, 443, 4000, ack))
+		time.Sleep(tcpTimeout + time.Second)
+		t.expect(false, "idle TCP connection", tcp(them, me, 443, 4000, ack))
+		if n := len(t.filter.peers[peerKey].flows); n != 0 {
+			t.Errorf("%d flows are still remembered", n)
+		}
+	})
+}
+
+// TestRestart sees connections whose beginning the filter has missed.
+func TestRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		x := tester{t, New(me)}
+		x.permit()
+		x.send(tcp(me, them, 4000, 443, ack))
+		x.expect(true, "connection from before the restart", tcp(them, me, 443, 4000, ack))
+		x.send(tcp(me, them, 22, 1000, synAck))
+		x.expect(false, "connection that the peer started", tcp(them, me, 1000, 22, ack))
+		time.Sleep(adoptionPeriod)
+		x.send(tcp(me, them, 4001, 443, ack))
+		x.expect(false, "unknown connection much later", tcp(them, me, 443, 4001, ack))
+	})
+}
+
+func TestICMPErrors(t *testing.T) {
+	run(t, func(t tester) {
+		sent := udp(me, them, 4000, 53)
+		t.expect(false, "error about nothing", icmp(them, me, icmpUnreachable, 0, sent))
+		t.send(sent)
+		t.expect(true, "error about a packet of ours", icmp(them, me, icmpUnreachable, 0, sent))
+		t.expect(false, "error about another flow", icmp(them, me, icmpUnreachable, 0, udp(me, them, 4001, 53)))
+		t.expect(false, "error about another destination", icmp(them, me, icmpUnreachable, 0, udp(me, me, 4000, 53)))
+		t.expect(false, "error without a cause", icmp(them, me, icmpUnreachable, 0, nil))
+		t.expect(false, "redirect", icmp(them, me, 5, 0, sent))
+	})
+}
+
+func TestFragments(t *testing.T) {
+	run(t, func(t tester) {
+		t.expect(true, "permitted first fragment", fragment(udp(them, me, 1000, 53), 0))
+		t.expect(false, "forbidden first fragment", fragment(udp(them, me, 1000, 54), 0))
+		t.expect(true, "later fragment", fragment(udp(them, me, 0, 0), 1400))
+		t.expect(false, "fragment over the TCP header", fragment(tcp(them, me, 0, 0, syn), 8))
+	}, dns)
+}
+
+// FuzzIncoming looks for packets that crash the filter, or that get in without permission.
+func FuzzIncoming(f *testing.F) {
+	f.Add(tcp(them, me, 1000, 22, syn))
+	f.Add(udp(them, me, 1000, 53))
+	f.Add(icmp(them, me, icmpUnreachable, 0, udp(me, them, 1000, 53)))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		filter := New(me)
+		filter.SetPeers(map[noise.PublicKey]Peer{peerKey: {Address: them}})
+		if filter.Incoming(peerKey, data) {
+			if packet, _ := parse(data); !packet.laterFragment {
+				t.Errorf("accepted % x", data)
+			}
+		}
+		filter.Outgoing(peerKey, data)
+	})
+}

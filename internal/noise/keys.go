@@ -39,6 +39,9 @@ func (PresharedKey) String() string { return redacted }
 // GoString hides the key from the %#v verb.
 func (PresharedKey) GoString() string { return redacted }
 
+// MarshalText encodes the key in base64.
+func (k PublicKey) MarshalText() ([]byte, error) { return []byte(k.String()), nil }
+
 // UnmarshalText decodes a base64 key.
 func (k *PublicKey) UnmarshalText(text []byte) error { return decodeKey((*[KeySize]byte)(k), text) }
 

@@ -20,6 +20,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 readonly targets=(
 	config:FuzzParse
 	device:FuzzReceive
+	filter:FuzzIncoming
 	packet:FuzzParse
 	replay:FuzzAgainstReference
 	stun:FuzzParse
