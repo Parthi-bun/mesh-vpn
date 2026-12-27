@@ -173,10 +173,13 @@ func TestUnconfirmedInvite(t *testing.T) {
 	if _, err := a.Invite(t.Context(), "laptop", nil, time.Hour); err == nil {
 		t.Fatal("Invite() succeeded without a server")
 	}
+	a = reopen(t, a)
+	if a.find("laptop") < 0 {
+		t.Fatal("there is no record of an invite that the server may have")
+	}
 	if err := a.Revoke(t.Context(), "laptop"); err == nil {
 		t.Fatal("Revoke() succeeded without a server")
 	}
-	a = reopen(t, a)
 	replacement, _ := startServer(t, a)
 	if err := a.Connect(t.Context(), replacement); err != nil {
 		t.Fatal(err)
