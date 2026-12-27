@@ -91,11 +91,15 @@ func TestNATProbe(t *testing.T) {
 
 // TestNATProbeUnderLoss repeats the measurement on a bad connection. A lost answer is
 // easily mistaken for a filter, and here every answer comes after the next attempt.
+//
+// The host gets to know its router first. The system asks for the router's address only
+// once per second, so two lost requests would leave the probe without any answer in time.
 func TestNATProbeUnderLoss(t *testing.T) {
 	t.Parallel()
 	internet := netlab.NewInternet(t)
 	server := startSTUN(t, internet)
 	host := internet.Join(t, netlab.FullCone)
+	host.Run(t, "ping", "-n", "-c", "1", "-W", "1", server.Addr().String())
 	host.Impair(t, "delay", "200ms", "10ms", "loss", "10%")
 	if report := probe(t, host, server); report.Kind() != string(netlab.FullCone) {
 		t.Errorf("recognised as %q: %+v", report.Kind(), report)
