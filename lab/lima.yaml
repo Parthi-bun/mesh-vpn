@@ -1,0 +1,51 @@
+# Linux development VM. Create it with lab/vm.sh, which adds the repository mount.
+minimumLimaVersion: 2.0.0
+
+base:
+- template:_images/ubuntu-24.04
+
+cpus: 4
+memory: 4GiB
+disk: 20GiB
+
+# The lab needs a kernel and network tools, not containers.
+containerd:
+  system: false
+  user: false
+
+provision:
+- mode: system
+  script: |
+    #!/bin/bash
+    set -euo pipefail
+    export DEBIAN_FRONTEND=noninteractive
+    if ! command -v tshark >/dev/null; then
+      apt-get update -q
+      apt-get install -qy --no-install-recommends \
+        build-essential ethtool git iperf3 iproute2 iputils-ping jq \
+        nftables python3 tcpdump tshark wireguard-tools
+    fi
+
+    go_version=1.26.5
+    case "$(uname -m)" in
+      aarch64) arch=arm64 sum=fe4789e92b1f33358680864bbe8704289e7bb5fc207d80623c308935bd696d49 ;;
+      x86_64)  arch=amd64 sum=5c2c3b16caefa1d968a94c1daca04a7ca301a496d9b086e17ad77bb81393f053 ;;
+      *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+    esac
+    if [ "$(cat /usr/local/go/VERSION 2>/dev/null | head -1)" != "go$go_version" ]; then
+      archive=$(mktemp)
+      curl -fsSL -o "$archive" "https://go.dev/dl/go$go_version.linux-$arch.tar.gz"
+      echo "$sum  $archive" | sha256sum --check --quiet
+      rm -rf /usr/local/go
+      tar -C /usr/local -xzf "$archive"
+      rm -f "$archive"
+    fi
+    ln -sf /usr/local/go/bin/go /usr/local/go/bin/gofmt /usr/local/bin/
+
+    modprobe wireguard
+
+probes:
+- description: Go and WireGuard tools are installed
+  script: |
+    #!/bin/bash
+    timeout 300 bash -c 'until command -v go && command -v wg && command -v tshark; do sleep 3; done'

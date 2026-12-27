@@ -1,0 +1,5 @@
+/bin/
+/lab/captures/
+*.pcap
+*.test
+.DS_Store

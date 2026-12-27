@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lint and unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - name: Formatting
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: Module files are tidy
+        run: go mod tidy -diff && go -C tools mod tidy -diff
+      - name: Build, including for macOS
+        run: go build ./... && GOOS=darwin go build ./...
+      - name: Vet and staticcheck
+        run: |
+          go build -C tools -o "$RUNNER_TEMP/staticcheck" honnef.co/go/tools/cmd/staticcheck
+          go vet -tags lab ./...
+          "$RUNNER_TEMP/staticcheck" -tags lab ./...
+      - name: Unit tests
+        run: go test -race ./...
+
+  lab:
+    name: Lab tests against real WireGuard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - name: Install network tools
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends \
+            iperf3 nftables tcpdump tshark wireguard-tools
+      - name: Stock WireGuard between two namespaces
+        run: sudo modprobe wireguard && sudo lab/stock.sh
