@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -80,8 +81,9 @@ type fakeConn struct {
 	inbox   chan datagram
 	closed  chan struct{}
 
-	mu      sync.Mutex
-	address netip.AddrPort
+	mu        sync.Mutex
+	address   netip.AddrPort
+	unplugged bool
 }
 
 func (n *network) listen(address netip.AddrPort) *fakeConn {
@@ -108,6 +110,13 @@ func (c *fakeConn) move(address netip.AddrPort) {
 	c.address = address
 }
 
+// unplug makes all further attempts to send something fail.
+func (c *fakeConn) unplug() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unplugged = true
+}
+
 // inject delivers a datagram that needn't have been sent by a node.
 func (c *fakeConn) inject(d datagram) {
 	select {
@@ -127,8 +136,11 @@ func (c *fakeConn) ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error) {
 
 func (c *fakeConn) WriteToUDPAddrPort(b []byte, destination netip.AddrPort) (int, error) {
 	c.mu.Lock()
-	source := c.address
+	source, unplugged := c.address, c.unplugged
 	c.mu.Unlock()
+	if unplugged {
+		return 0, errors.New("network is unreachable")
+	}
 	c.network.deliver(datagram{source: source, destination: destination, data: bytes.Clone(b), sent: time.Now()})
 	return len(b), nil
 }

@@ -178,10 +178,8 @@ func (d *Device) SetPeers(configs []PeerConfig) error {
 		}
 	}
 	if d.running {
-		for key, p := range table.byKey {
-			if _, existed := old.byKey[key]; !existed {
-				p.start()
-			}
+		for _, p := range table.byKey {
+			p.start()
 		}
 	}
 	return nil
@@ -244,14 +242,14 @@ func (d *Device) Run(ctx context.Context) error {
 
 	// Closing both ends unblocks the loops, whichever of them stopped first.
 	<-running.Done()
+	failure := context.Cause(running)
+	if errors.Is(failure, context.Cause(ctx)) {
+		failure = nil
+	}
 	closeErr := errors.Join(d.tun.Close(), d.conn.Close())
 	loops.Wait()
 	d.setRunning(false)
-
-	if ctx.Err() != nil {
-		return closeErr
-	}
-	return context.Cause(running)
+	return errors.Join(failure, closeErr)
 }
 
 func (d *Device) setRunning(running bool) {

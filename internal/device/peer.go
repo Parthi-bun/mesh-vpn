@@ -89,14 +89,14 @@ func (p *peer) begin() bool {
 	return true
 }
 
-// start is the event that the device has started, or that the peer has been added to a
-// running one.
+// start is the event that the device has started, or that the list of peers has been
+// replaced while it is running.
 func (p *peer) start() {
 	if !p.begin() {
 		return
 	}
 	defer p.mu.Unlock()
-	if p.timers.persistentInterval > 0 {
+	if p.timers.persistentInterval > 0 && !p.timers.persistentKeepalive.pending() {
 		p.sendKeepalive()
 	}
 }
@@ -131,9 +131,6 @@ func (p *peer) update(config PeerConfig) {
 	if config.PersistentKeepalive != p.timers.persistentInterval {
 		p.timers.persistentInterval = config.PersistentKeepalive
 		p.timers.persistentKeepalive.stop()
-	}
-	if p.timers.persistentInterval > 0 && !p.timers.persistentKeepalive.pending() {
-		p.sendKeepalive()
 	}
 }
 
@@ -360,8 +357,9 @@ func (p *peer) sendKeepalive() {
 // transmit encrypts and sends a packet, or a keepalive if it is empty.
 func (p *peer) transmit(s *session, packet []byte) {
 	p.buffer = s.seal(p.buffer, packet, p.device.mtu)
-	p.sent += uint64(len(p.buffer))
-	p.write(p.buffer)
+	if p.write(p.buffer) {
+		p.sent += uint64(len(p.buffer))
+	}
 	p.authenticatedSent()
 	if len(packet) > 0 {
 		p.dataSent()
@@ -371,12 +369,14 @@ func (p *peer) transmit(s *session, packet []byte) {
 	}
 }
 
-// write sends a datagram. Failures are not fatal: IP doesn't promise delivery, and
-// the network may be back in a moment.
-func (p *peer) write(datagram []byte) {
-	if _, err := p.device.conn.WriteToUDPAddrPort(datagram, p.endpoint); err != nil {
+// write sends a datagram and reports whether that worked. Failures are not fatal: IP
+// doesn't promise delivery, and the network may be back in a moment.
+func (p *peer) write(datagram []byte) bool {
+	_, err := p.device.conn.WriteToUDPAddrPort(datagram, p.endpoint)
+	if err != nil {
 		p.log.Debug("datagram not sent", "endpoint", p.endpoint, "error", err)
 	}
+	return err == nil
 }
 
 // forgetKeys drops everything that could decrypt past or future messages.

@@ -1,7 +1,10 @@
 package device
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"strings"
 	"sync"
@@ -110,6 +113,70 @@ func TestKeepaliveStartsWithTheEndpoint(t *testing.T) {
 	})
 }
 
+// TestNothingIsSentOutsideRun replaces the peers of a device before it runs and afterwards.
+func TestNothingIsSentOutsideRun(t *testing.T) {
+	simulate(t, func(t *testing.T, network *network) {
+		peer := newNode(t, "10.0.0.2", "192.0.2.2:2000").asPeer()
+		peer.PersistentKeepalive = 25 * time.Second
+		conn := network.listen(netip.MustParseAddrPort("192.0.2.1:1000"))
+		config := Config{PrivateKey: noise.GeneratePrivateKey(), MTU: testMTU, Peers: []PeerConfig{peer}}
+		device, err := New(config, newFakeTUN(), conn, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		change := func(when string) {
+			for _, peers := range [][]PeerConfig{{peer}, nil, {peer}, {peer}} {
+				if err := device.SetPeers(peers); err != nil {
+					t.Fatal(err)
+				}
+			}
+			time.Sleep(time.Minute)
+			synctest.Wait()
+			if n := len(network.sent()); n != 0 {
+				t.Errorf("%d messages were sent %s", n, when)
+			}
+		}
+		change("before Run")
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := device.Run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		network.sent()
+		change("after Run")
+	})
+}
+
+// brokenTUN fails at once, and again when it is closed.
+type brokenTUN struct {
+	*fakeTUN
+	onClose func()
+}
+
+var errRead, errClose = errors.New("can't read"), errors.New("can't close")
+
+func (brokenTUN) Read([]byte) (int, error) { return 0, errRead }
+
+func (b brokenTUN) Close() error {
+	b.onClose()
+	return errors.Join(b.fakeTUN.Close(), errClose)
+}
+
+// TestRunReportsFailures also has the device cancelled when it has already failed.
+func TestRunReportsFailures(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	conn := newNetwork().listen(netip.MustParseAddrPort("192.0.2.1:1000"))
+	config := Config{PrivateKey: noise.GeneratePrivateKey(), MTU: testMTU}
+	device, err := New(config, brokenTUN{newFakeTUN(), cancel}, conn, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := device.Run(ctx); !errors.Is(err, errRead) || !errors.Is(err, errClose) {
+		t.Errorf("Run() = %v, want both failures", err)
+	}
+}
+
 func TestInvalidPeersChangeNothing(t *testing.T) {
 	simulate(t, func(t *testing.T, network *network) {
 		alice, bob := startPair(t, network)
@@ -166,6 +233,13 @@ func TestStatus(t *testing.T) {
 		}
 		if a.Sent == 0 || a.Sent != b.Received || a.Received != b.Sent {
 			t.Errorf("alice counts %d sent and %d received, bob %d and %d", a.Sent, a.Received, b.Sent, b.Received)
+		}
+
+		alice.conn.unplug()
+		alice.send(bob, "lost")
+		synctest.Wait()
+		if sent := alice.device.Peers()[0].Sent; sent != a.Sent {
+			t.Errorf("counted %d bytes that couldn't be sent", sent-a.Sent)
 		}
 	})
 }
