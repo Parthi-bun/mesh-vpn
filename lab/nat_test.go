@@ -268,6 +268,16 @@ func TestMappingTimeout(t *testing.T) {
 	}
 }
 
+// TestSameNetwork shows that hosts behind one router reach each other without it.
+func TestSameNetwork(t *testing.T) {
+	t.Parallel()
+	router := netlab.NewInternet(t).Router(t, netlab.NAT{Filtering: netlab.AddressAndPortDependent})
+	a, b := anyPort(t, router.LAN.Host(t)), anyPort(t, router.LAN.Host(t))
+	if from := a.seenBy(t, b); from != a.addr {
+		t.Errorf("%s is seen as %s on its own network", a.addr, from)
+	}
+}
+
 func TestImpair(t *testing.T) {
 	t.Parallel()
 	internet := netlab.NewInternet(t)
