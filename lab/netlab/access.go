@@ -1,0 +1,53 @@
+package netlab
+
+import (
+	"net/netip"
+	"testing"
+)
+
+// Access is the way in which a host is connected to the internet.
+type Access string
+
+const (
+	Public            Access = "public"
+	FullCone          Access = "full cone"
+	AddressRestricted Access = "address-restricted"
+	PortRestricted    Access = "port-restricted"
+	Symmetric         Access = "symmetric"
+	CarrierGrade      Access = "carrier-grade"
+	UDPBlocked        Access = "udp blocked"
+)
+
+// Accesses lists every kind of access, from the easiest to reach to the hardest.
+var Accesses = []Access{
+	Public, FullCone, AddressRestricted, PortRestricted, CarrierGrade, Symmetric, UDPBlocked,
+}
+
+// nats describes the router for each kind of access that takes a single one.
+var nats = map[Access]NAT{
+	FullCone:          {Mapping: EndpointIndependent, Filtering: EndpointIndependent},
+	AddressRestricted: {Mapping: EndpointIndependent, Filtering: AddressDependent},
+	PortRestricted:    {Mapping: EndpointIndependent, Filtering: AddressAndPortDependent},
+	Symmetric:         {Mapping: AddressAndPortDependent, Filtering: AddressAndPortDependent},
+	UDPBlocked:        {OnlyHTTPS: true},
+}
+
+// Join connects a new host to the network with the given kind of access.
+func (n *Network) Join(t *testing.T, access Access) *Host {
+	t.Helper()
+	switch access {
+	case Public:
+		return n.Host(t)
+	case CarrierGrade:
+		// The provider's NAT, with a home router behind it. The addresses in between are
+		// reserved for this purpose by RFC 6598.
+		carrier := nats[PortRestricted]
+		carrier.LAN = netip.MustParsePrefix("100.64.0.0/24")
+		return n.Router(t, carrier).LAN.Router(t, nats[PortRestricted]).LAN.Host(t)
+	}
+	nat, ok := nats[access]
+	if !ok {
+		t.Fatalf("unknown kind of access %q", access)
+	}
+	return n.Router(t, nat).LAN.Host(t)
+}
