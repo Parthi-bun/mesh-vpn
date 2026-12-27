@@ -25,12 +25,25 @@ readonly targets=(
 	wire:FuzzParse
 )
 
+# fuzz runs one target and reports whether it passed.
+#
+# When the time is up, Go sometimes mistakes its own expired deadline for a failure.
+# That isn't one, unless there is also an input that failed.
+fuzz() {
+	local package=$1 name=$2 duration=$3 output=$logs/$1
+	go test "./internal/$package" -run '^$' -fuzz "^$name\$" -fuzztime "$duration" \
+		-fuzzminimizetime 1s -parallel 1 -timeout 0 2>&1 |
+		awk -v package="$package" '{ print package ": " $0; fflush() }' |
+		tee "$output" && return
+	grep -q ':     context deadline exceeded$' "$output" && ! grep -q 'Failing input' "$output"
+}
+
+logs=$(mktemp -d)
+trap 'rm -rf "$logs"' EXIT
+
 pids=()
 for target in "${targets[@]}"; do
-	package=${target%%:*} name=${target##*:}
-	go test "./internal/$package" -run '^$' -fuzz "^$name\$" -fuzztime "$1" \
-		-fuzzminimizetime 1s -parallel 1 -timeout 0 |
-		awk -v package="$package" '{ print package ": " $0; fflush() }' &
+	fuzz "${target%%:*}" "${target##*:}" "$1" &
 	pids+=($!)
 done
 
