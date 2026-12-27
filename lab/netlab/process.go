@@ -41,7 +41,7 @@ func (ns *Namespace) Start(t *testing.T, args ...string) *Process {
 		close(p.done)
 	}()
 	t.Cleanup(func() {
-		p.stop(t)
+		p.Stop(t)
 		if t.Failed() {
 			t.Logf("%s:\n%s", cmd, p.Log(t))
 		}
@@ -83,7 +83,8 @@ func (p *Process) CheckRunning(t *testing.T) {
 	}
 }
 
-func (p *Process) stop(t *testing.T) {
+// Stop asks the process to end, and requires that it does so without an error.
+func (p *Process) Stop(t *testing.T) {
 	t.Helper()
 	err := p.cmd.Process.Signal(syscall.SIGTERM)
 	if err != nil && !errors.Is(err, os.ErrProcessDone) {

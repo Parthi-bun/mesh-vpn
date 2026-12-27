@@ -1,0 +1,107 @@
+// Command meshctl controls the VPN on this computer, and lets the administrator decide who
+// belongs to the mesh. Run it without arguments for a list of commands.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+)
+
+const usage = `Usage: meshctl COMMAND
+
+On every node, as root:
+  up [JOINKEY]       start the VPN, after joining a mesh if a key is given
+  down               stop the VPN
+  status             show the other nodes and the connections to them
+  ping NAME          check the connection to another node
+
+On the administrator's computer:
+  admin init         create the key that controls a new mesh
+  admin connect URL  use the coordination server with this address
+  admin invite NAME  let a node join, and print its join key
+  admin policy FILE  replace the rules about who may connect to whom
+  admin revoke NAME  remove a node, for example because it was stolen
+
+"meshctl COMMAND -h" lists the options of a command. They go before other arguments.
+`
+
+// command is something that meshctl can do.
+type command func(ctx context.Context, args []string) error
+
+var commands = map[string]command{
+	"up":     up,
+	"down":   down,
+	"status": status,
+	"ping":   ping,
+	"admin":  choose(adminCommands),
+}
+
+var adminCommands = map[string]command{
+	"init":    adminInit,
+	"connect": adminConnect,
+	"invite":  adminInvite,
+	"policy":  adminPolicy,
+	"revoke":  adminRevoke,
+}
+
+var (
+	errUnknownCommand = errors.New("unknown command")
+	// errExplained means that the user has been told about a mistake in the options.
+	errExplained = errors.New("wrong options or arguments")
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	switch err := choose(commands)(ctx, os.Args[1:]); {
+	case err == nil, errors.Is(err, flag.ErrHelp):
+	case errors.Is(err, errUnknownCommand):
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	case errors.Is(err, errExplained):
+		os.Exit(2)
+	default:
+		fmt.Fprintln(os.Stderr, "meshctl:", err)
+		os.Exit(1)
+	}
+}
+
+// choose returns a command that runs the one named by its first argument.
+func choose(commands map[string]command) command {
+	return func(ctx context.Context, args []string) error {
+		if len(args) == 0 || commands[args[0]] == nil {
+			return errUnknownCommand
+		}
+		return commands[args[0]](ctx, args[1:])
+	}
+}
+
+// newFlags returns the options of a command. The synopsis shows its other arguments.
+func newFlags(name, synopsis string) *flag.FlagSet {
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.Usage = func() {
+		fmt.Fprintf(flags.Output(), "Usage: meshctl %s [OPTIONS] %s\n", name, synopsis)
+		flags.PrintDefaults()
+	}
+	return flags
+}
+
+// parse reads options, and requires a certain number of other arguments.
+func parse(flags *flag.FlagSet, args []string, minimum, maximum int) error {
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return err
+		}
+		return errExplained
+	}
+	if n := flags.NArg(); n < minimum || n > maximum {
+		flags.Usage()
+		return errExplained
+	}
+	return nil
+}

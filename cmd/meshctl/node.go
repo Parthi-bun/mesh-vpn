@@ -1,0 +1,247 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"meshvpn/internal/control"
+	"meshvpn/internal/node"
+)
+
+const (
+	// startTimeout is how long the daemon may take to start or stop.
+	startTimeout = 10 * time.Second
+	// serverTimeout is how long "up" waits for news from the server. The VPN works without.
+	serverTimeout = 5 * time.Second
+	pollInterval  = 50 * time.Millisecond
+)
+
+func stateFlag(flags *flag.FlagSet) *string {
+	return flags.String("state", "/var/lib/meshvpn", "`directory` with the state of this node")
+}
+
+func up(ctx context.Context, args []string) error {
+	flags := newFlags("up", "[JOINKEY]")
+	state := stateFlag(flags)
+	name := flags.String("interface", "mesh0", "`name` of the network interface to create")
+	if err := parse(flags, args, 0, 1); err != nil {
+		return err
+	}
+	dir, err := filepath.Abs(*state)
+	if err != nil {
+		return err
+	}
+	if s, err := node.GetStatus(ctx, dir); err == nil {
+		if flags.NArg() > 0 {
+			return node.ErrAlreadyJoined
+		}
+		fmt.Printf("%s is already up at %v\n", s.Name, s.Address)
+		return nil
+	}
+	if flags.NArg() > 0 {
+		key, err := control.ParseJoinKey(flags.Arg(0))
+		if err != nil {
+			return err
+		}
+		if err := node.Join(ctx, dir, key); err != nil {
+			return fmt.Errorf("can't join: %w", err)
+		}
+	}
+	if err := startDaemon(ctx, dir, *name); err != nil {
+		return err
+	}
+	s, err := waitForServer(ctx, dir)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s is up at %v\n", s.Name, s.Address)
+	if !s.Connected {
+		fmt.Printf("There is no connection to the server yet, so changes to the mesh are unknown: %s\n", s.Problem)
+	}
+	return nil
+}
+
+// startDaemon starts meshd in the background, and returns once it runs.
+func startDaemon(ctx context.Context, dir, name string) error {
+	path, err := findDaemon()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	logPath := filepath.Join(dir, "meshd.log")
+	log, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	daemon := exec.Command(path, "-state", dir, "-interface", name)
+	daemon.Dir = "/"
+	daemon.Stdout, daemon.Stderr = log, log
+	daemon.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // It outlives this terminal.
+	if err := daemon.Start(); err != nil {
+		return err
+	}
+	exited := make(chan struct{})
+	go func() {
+		daemon.Wait()
+		close(exited)
+	}()
+
+	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	defer cancel()
+	for {
+		if _, err := node.GetStatus(ctx, dir); err == nil {
+			return nil
+		}
+		select {
+		case <-exited:
+			return fmt.Errorf("the VPN didn't start: %s", lastLine(logPath))
+		case <-ctx.Done():
+			return fmt.Errorf("the VPN takes too long to start: see %s", logPath)
+		case <-time.After(pollInterval):
+		}
+	}
+}
+
+// findDaemon prefers the meshd that was installed together with this program.
+func findDaemon() (string, error) {
+	if self, err := os.Executable(); err == nil {
+		sibling := filepath.Join(filepath.Dir(self), "meshd")
+		if _, err := os.Stat(sibling); err == nil {
+			return sibling, nil
+		}
+	}
+	return exec.LookPath("meshd")
+}
+
+func lastLine(path string) string {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return err.Error()
+	}
+	lines := strings.Split(strings.TrimSpace(string(text)), "\n")
+	return lines[len(lines)-1]
+}
+
+// waitForServer returns the status once it is clear whether the server can be reached.
+func waitForServer(ctx context.Context, dir string) (node.Status, error) {
+	for start := time.Now(); ; time.Sleep(pollInterval) {
+		s, err := node.GetStatus(ctx, dir)
+		if err != nil || s.Connected || s.Problem != "" || time.Since(start) > serverTimeout {
+			return s, err
+		}
+	}
+}
+
+func down(ctx context.Context, args []string) error {
+	flags := newFlags("down", "")
+	state := stateFlag(flags)
+	if err := parse(flags, args, 0, 0); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	defer cancel()
+	return node.Stop(ctx, *state)
+}
+
+func status(ctx context.Context, args []string) error {
+	flags := newFlags("status", "")
+	state := stateFlag(flags)
+	if err := parse(flags, args, 0, 0); err != nil {
+		return err
+	}
+	s, err := node.GetStatus(ctx, *state)
+	if err != nil {
+		return err
+	}
+	return printStatus(os.Stdout, s)
+}
+
+func printStatus(w io.Writer, s node.Status) error {
+	server := "connected"
+	if !s.Connected {
+		server = "not connected: " + s.Problem
+	}
+	policy := "none, so nothing is allowed"
+	if s.PolicyVersion > 0 {
+		policy = fmt.Sprintf("version %d", s.PolicyVersion)
+	}
+	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(table, "This node:\t%s (%v)\n", s.Name, s.Address)
+	fmt.Fprintf(table, "Server:\t%s (%s)\n", s.Server.Host, server)
+	fmt.Fprintf(table, "Policy:\t%s\n", policy)
+	for _, reason := range s.Ignored {
+		fmt.Fprintf(table, "Warning:\tthe server sent something that can't be trusted: %s\n", reason)
+	}
+	if len(s.Peers) > 0 {
+		fmt.Fprintf(table, "\nNAME\tADDRESS\tONLINE\tENDPOINT\tLAST HANDSHAKE\tSENT\tRECEIVED\n")
+	}
+	for _, p := range s.Peers {
+		online, endpoint, handshake := "no", "unknown", "never"
+		if p.Online {
+			online = "yes"
+		}
+		if p.Endpoint.IsValid() {
+			endpoint = p.Endpoint.String()
+		}
+		if !p.LastHandshake.IsZero() {
+			handshake = time.Since(p.LastHandshake).Round(time.Second).String() + " ago"
+		}
+		fmt.Fprintf(table, "%s\t%v\t%s\t%s\t%s\t%s\t%s\n",
+			p.Name, p.Address, online, endpoint, handshake, size(p.Sent), size(p.Received))
+	}
+	return table.Flush()
+}
+
+// size formats a number of bytes.
+func size(n uint64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	value, unit := float64(n)/1024, 0
+	for ; value >= 1024 && unit < 3; unit++ {
+		value /= 1024
+	}
+	return fmt.Sprintf("%.1f %s", value, [...]string{"KiB", "MiB", "GiB", "TiB"}[unit])
+}
+
+// ping leaves the actual work to the system's ping, which takes the way that all other
+// programs take as well.
+func ping(ctx context.Context, args []string) error {
+	flags := newFlags("ping", "NAME")
+	state := stateFlag(flags)
+	count := flags.Int("count", 4, "`number` of packets to send")
+	if err := parse(flags, args, 1, 1); err != nil {
+		return err
+	}
+	s, err := node.GetStatus(ctx, *state)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(s.Peers, func(p node.Peer) bool { return p.Name == flags.Arg(0) })
+	if i < 0 {
+		return fmt.Errorf("there is no node with the name %q", flags.Arg(0))
+	}
+	command := exec.CommandContext(ctx, "ping", "-c", fmt.Sprint(*count), s.Peers[i].Address.String())
+	command.Stdout, command.Stderr = os.Stdout, os.Stderr
+	if err := command.Run(); err != nil {
+		if _, failed := errors.AsType[*exec.ExitError](err); failed {
+			return fmt.Errorf("%s doesn't answer: it may be offline, or no rule allows icmp from %s", flags.Arg(0), s.Name)
+		}
+		return err
+	}
+	return nil
+}

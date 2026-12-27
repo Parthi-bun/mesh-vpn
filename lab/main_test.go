@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-var meshd, plaintun, wireguardGo, flood, natProbe, stund, pionProbe string
+var meshd, meshctl, meshControl, plaintun, wireguardGo, flood, natProbe, stund, pionProbe string
 
 // TestMain builds the programs under test. Go's test cache doesn't know about them, so
 // run these tests with -count=1.
@@ -26,6 +26,8 @@ func runTests(m *testing.M) int {
 	}
 	defer os.RemoveAll(dir)
 	meshd = filepath.Join(dir, "meshd")
+	meshctl = filepath.Join(dir, "meshctl") // Starts the meshd next to it.
+	meshControl = filepath.Join(dir, "mesh-control")
 	plaintun = filepath.Join(dir, "plaintun")
 	wireguardGo = filepath.Join(dir, "wireguard-go")
 	flood = filepath.Join(dir, "flood")
@@ -38,6 +40,9 @@ func runTests(m *testing.M) int {
 		args []string
 	}{
 		{"..", []string{"-race", "-o", meshd, "./cmd/meshd"}},
+		// The race detector would add a second to every command.
+		{"..", []string{"-o", meshctl, "./cmd/meshctl"}},
+		{"..", []string{"-race", "-o", meshControl, "./cmd/mesh-control"}},
 		{"..", []string{"-o", plaintun, "./cmd/plaintun"}},
 		{"../tools", []string{"-o", wireguardGo, "golang.zx2c4.com/wireguard"}},
 		{"..", []string{"-o", flood, "./lab/flood"}},
