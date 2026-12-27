@@ -66,4 +66,4 @@ jobs:
       - name: Stock WireGuard between two namespaces
         run: sudo lab/stock.sh
       - name: Lab tests
-        run: sudo env "PATH=$PATH" go test -tags lab -v -timeout 10m ${{ matrix.args }} ./lab
+        run: sudo env "PATH=$PATH" go test -tags lab -count=1 -v -timeout 10m ${{ matrix.args }} ./lab

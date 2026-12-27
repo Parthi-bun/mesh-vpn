@@ -42,13 +42,13 @@ go test -race ./...
 The lab tests run `meshd` against the Linux kernel's WireGuard and `wireguard-go`, in both roles, over IPv4 and IPv6, with and without a preshared key. They also cover floods, roaming, wrong keys and rekeying on a lossy network:
 
 ```bash
-lab/vm.sh run go test -tags lab -v ./lab
+lab/vm.sh run go test -tags lab -count=1 -v ./lab
 ```
 
-Add `-short` to skip the test that waits for a rekey, which takes two and a half minutes. To run a transfer for much longer:
+Keep `-count=1`: the tests build `meshd` themselves, so Go doesn't notice when it changes and would repeat an old result. Add `-short` to skip the test that waits for a rekey, which takes two and a half minutes. To run a transfer for much longer:
 
 ```bash
-lab/vm.sh run env MESHVPN_SOAK=24h go test -tags lab -v -run TestSoak -timeout 25h ./lab
+lab/vm.sh run env MESHVPN_SOAK=24h go test -tags lab -count=1 -v -run TestSoak -timeout 25h ./lab
 ```
 
 Fuzz tests cover everything that parses untrusted input. This runs all of them at once:

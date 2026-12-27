@@ -12,6 +12,8 @@ import (
 
 var meshd, plaintun, wireguardGo, flood string
 
+// TestMain builds the programs under test. Go's test cache doesn't know about them, so
+// run these tests with -count=1.
 func TestMain(m *testing.M) {
 	os.Exit(runTests(m))
 }
