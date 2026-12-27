@@ -19,8 +19,12 @@ import (
 	"meshvpn/internal/control"
 )
 
-// shutdownTimeout is how long requests may take to finish when the server stops.
-const shutdownTimeout = 5 * time.Second
+const (
+	// shutdownTimeout is how long requests may take to finish when the server stops.
+	shutdownTimeout = 5 * time.Second
+	// idleTimeout is how long a connection may stay open without a request.
+	idleTimeout = time.Minute
+)
 
 // Serve answers requests until ctx is cancelled, which is not an error.
 func (c *Coordinator) Serve(ctx context.Context, listener net.Listener, certificate tls.Certificate) error {
@@ -28,6 +32,7 @@ func (c *Coordinator) Serve(ctx context.Context, listener net.Listener, certific
 		Handler:           c.Handler(),
 		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certificate}},
 		ReadHeaderTimeout: readTimeout,
+		IdleTimeout:       idleTimeout,
 		// Watching nodes notice the end through this.
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
