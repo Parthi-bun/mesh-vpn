@@ -73,7 +73,7 @@ func run(ctx context.Context, args []string) error {
 		Dir: *state,
 		MTU: *mtu,
 		OpenTUN: func(address netip.Prefix) (device.TUN, error) {
-			return openProtected(*name, *mtu, address)
+			return openProtected(*name, *mtu, address, log)
 		},
 		Log: log,
 	})
@@ -82,22 +82,23 @@ func run(ctx context.Context, args []string) error {
 // protectedTUN is a TUN device whose address can't be reached in any other way.
 type protectedTUN struct {
 	*tun.Device
-	address netip.Prefix
+	protection *firewall.Protection
 }
 
-func openProtected(name string, mtu int, address netip.Prefix) (device.TUN, error) {
-	if err := firewall.Protect(name, address); err != nil {
+func openProtected(name string, mtu int, address netip.Prefix, log *slog.Logger) (device.TUN, error) {
+	protection, err := firewall.Protect(name, address, log)
+	if err != nil {
 		return nil, err
 	}
 	tunnel, err := tun.Create(name, mtu, address)
 	if err != nil {
-		return nil, errors.Join(err, firewall.Remove(address))
+		return nil, errors.Join(err, protection.Remove())
 	}
-	return protectedTUN{tunnel, address}, nil
+	return protectedTUN{tunnel, protection}, nil
 }
 
 func (t protectedTUN) Close() error {
-	return errors.Join(t.Device.Close(), firewall.Remove(t.address))
+	return errors.Join(t.Device.Close(), t.protection.Remove())
 }
 
 // runAlone runs a tunnel without a mesh.
