@@ -166,6 +166,45 @@ func TestMembers(t *testing.T) {
 	phone.mustPing(t, web)
 }
 
+// TestNeighbour has a computer on the same network, but not in the mesh, talk to a member's
+// address in the mesh. Its packets don't pass through the tunnel.
+func TestNeighbour(t *testing.T) {
+	h := newHeadquarters(t)
+	laptop, web := h.join(t, "laptop"), h.join(t, "web")
+	h.setPolicy(t, allowPing)
+	laptop.mustPing(t, web)
+	web.Run(t, "ping", "-n", "-c", "1", "-W", "1", web.ip.String())
+
+	neighbour := h.internet.Host(t)
+	neighbour.Run(t, "ping", "-n", "-c", "1", "-W", "1", web.IP.String())
+	neighbour.Run(t, "ip", "route", "add", web.ip.String(), "via", web.IP.String())
+	if out, err := neighbour.Try("ping", "-n", "-c", "2", "-i", "0.2", "-W", "1", web.ip.String()); err == nil {
+		t.Errorf("a neighbour can reach the address in the mesh:\n%s", out)
+	}
+
+	// It can't pretend to be a member either.
+	socket := web.ListenUDP(t, netip.AddrPortFrom(web.IP, 9000))
+	neighbour.Run(t, "ip", "address", "add", laptop.ip.String()+"/32", "dev", "lo")
+	for _, source := range []netip.Addr{laptop.ip, neighbour.IP} {
+		sender := neighbour.ListenUDP(t, netip.AddrPortFrom(source, 0))
+		if _, err := sender.WriteToUDPAddrPort([]byte("hello"), netip.AddrPortFrom(web.IP, 9000)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := socket.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	_, source, err := socket.ReadFromUDPAddrPort(make([]byte, 100))
+	if err != nil || source.Addr() != neighbour.IP {
+		t.Errorf("the first packet to arrive is from %v (%v), want %v", source, err, neighbour.IP)
+	}
+
+	web.ctl(t, "down")
+	if out := web.Run(t, "nft", "list", "tables"); strings.Contains(out, "meshvpn") {
+		t.Errorf("rules are left after \"down\":\n%s", out)
+	}
+}
+
 // TestPolicyChange withdraws the permission for one of two connections that are in use.
 func TestPolicyChange(t *testing.T) {
 	h := newHeadquarters(t)

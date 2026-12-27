@@ -27,6 +27,7 @@ import (
 
 	"meshvpn/internal/config"
 	"meshvpn/internal/device"
+	"meshvpn/internal/firewall"
 	"meshvpn/internal/node"
 	"meshvpn/internal/tun"
 )
@@ -72,10 +73,31 @@ func run(ctx context.Context, args []string) error {
 		Dir: *state,
 		MTU: *mtu,
 		OpenTUN: func(address netip.Prefix) (device.TUN, error) {
-			return tun.Create(*name, *mtu, address)
+			return openProtected(*name, *mtu, address)
 		},
 		Log: log,
 	})
+}
+
+// protectedTUN is a TUN device whose address can't be reached in any other way.
+type protectedTUN struct {
+	*tun.Device
+	address netip.Prefix
+}
+
+func openProtected(name string, mtu int, address netip.Prefix) (device.TUN, error) {
+	if err := firewall.Protect(name, address); err != nil {
+		return nil, err
+	}
+	tunnel, err := tun.Create(name, mtu, address)
+	if err != nil {
+		return nil, errors.Join(err, firewall.Remove(address))
+	}
+	return protectedTUN{tunnel, address}, nil
+}
+
+func (t protectedTUN) Close() error {
+	return errors.Join(t.Device.Close(), firewall.Remove(t.address))
 }
 
 // runAlone runs a tunnel without a mesh.
