@@ -55,6 +55,9 @@ func Discover(ctx context.Context, server netip.AddrPort) (*Report, error) {
 		return nil, err
 	}
 	report.UDP, report.External, p.other = true, first.Mapped, first.Other
+	if !p.other.IsValid() {
+		return nil, fmt.Errorf("%s doesn't support RFC 5780: its answer has no OTHER-ADDRESS", server)
+	}
 	if p.other.Addr().BitLen() != server.Addr().BitLen() || p.other.Addr() == server.Addr() || p.other.Port() == server.Port() {
 		return nil, fmt.Errorf("%s doesn't support RFC 5780: its OTHER-ADDRESS is %s", server, p.other)
 	}

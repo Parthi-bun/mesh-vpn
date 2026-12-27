@@ -74,5 +74,11 @@ func printReport(r *natprobe.Report) error {
 	for i, router := range r.Routers {
 		fmt.Fprintf(w, "Router %d\t%s\n", i+1, router)
 	}
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if !r.UDP {
+		fmt.Println("\nThis server didn't answer over UDP. Try another one before blaming the network.")
+	}
+	return nil
 }

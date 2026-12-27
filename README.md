@@ -99,7 +99,7 @@ The other side can run `meshd` or any other WireGuard implementation.
 `natprobe` finds out by asking a STUN server that supports [RFC 5780](https://www.rfc-editor.org/rfc/rfc5780):
 
 ```bash
-go run ./cmd/natprobe SERVER:3478
+go run ./cmd/natprobe stunserver2025.stunprotocol.org:3478
 ```
 
 It reports how the NAT assigns ports, whose packets it accepts, and which private routers are on the way. The result is as good as the connection during those few seconds: an outage in the middle can look like a filter. Finding the routers needs Linux, and without them a carrier-grade NAT is reported as port-restricted.

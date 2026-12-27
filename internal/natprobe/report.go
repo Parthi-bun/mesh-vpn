@@ -36,6 +36,9 @@ var sharedSpace = netip.MustParsePrefix("100.64.0.0/10")
 
 // Kind returns the everyday name for the behaviour, if it has one.
 //
+// "udp blocked" is a guess: a server that doesn't run STUN looks the same. Only asking
+// another one can tell.
+//
 // Behaviour alone can't reveal a carrier-grade NAT: two port-restricted NATs in a row look
 // like one. What gives it away is a router with an address in shared space. That is strong
 // evidence but no proof, because some providers also use such addresses elsewhere.
