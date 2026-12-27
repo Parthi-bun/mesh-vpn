@@ -180,6 +180,45 @@ func TestWithdrawnPermission(t *testing.T) {
 	}, ssh, dns)
 }
 
+// TestStreamAfterWithdrawal keeps sending in a flow that the peer has started, for longer
+// than a flow is remembered.
+func TestStreamAfterWithdrawal(t *testing.T) {
+	run(t, func(t tester) {
+		t.expect(true, "request", udp(them, me, 1000, 53))
+		t.permit()
+		for range 5 {
+			t.send(udp(me, them, 53, 1000))
+			time.Sleep(otherTimeout / 2)
+		}
+		t.expect(false, "request without permission", udp(them, me, 1000, 53))
+	}, dns)
+}
+
+// TestForwardedPackets has a computer behind this node send something to the peer.
+func TestForwardedPackets(t *testing.T) {
+	run(t, func(t tester) {
+		t.send(udp(netip.MustParseAddr("192.168.1.50"), them, 53, 1000))
+		t.expect(false, "answer to this node", udp(them, me, 1000, 53))
+	})
+}
+
+func TestOtherProtocols(t *testing.T) {
+	run(t, func(t tester) {
+		for _, protocol := range []policy.Protocol{dccp, sctp, udpLite} {
+			packet := func(source, destination netip.Addr, from, to uint16) []byte {
+				return ip(source, destination, protocol, udp(source, destination, from, to)[ipv4HeaderSize:])
+			}
+			t.send(packet(me, them, 4000, 80))
+			t.expect(true, "answer", packet(them, me, 80, 4000))
+			t.expect(false, "packet to another port", packet(them, me, 80, 4001))
+		}
+		const gre = 47
+		t.expect(false, "GRE", ip(them, me, gre, nil))
+		t.send(ip(me, them, gre, nil))
+		t.expect(true, "GRE in both directions", ip(them, me, gre, nil))
+	})
+}
+
 // TestFlood has the peer start more flows than the filter can remember. If that pushed out
 // one that is in use, it would look like ours as soon as this node sends the next answer,
 // and stay open without permission.
@@ -260,6 +299,7 @@ func TestICMPErrors(t *testing.T) {
 		t.expect(true, "error about a packet of ours", icmp(them, me, icmpUnreachable, 0, sent))
 		t.expect(false, "error about another flow", icmp(them, me, icmpUnreachable, 0, udp(me, them, 4001, 53)))
 		t.expect(false, "error about another destination", icmp(them, me, icmpUnreachable, 0, udp(me, me, 4000, 53)))
+		t.expect(false, "error about a packet of others", icmp(them, me, icmpUnreachable, 0, udp(them, them, 4000, 53)))
 		t.expect(false, "error without a cause", icmp(them, me, icmpUnreachable, 0, nil))
 		t.expect(false, "redirect", icmp(them, me, 5, 0, sent))
 

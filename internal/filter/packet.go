@@ -7,6 +7,13 @@ import (
 	"meshvpn/internal/policy"
 )
 
+// Protocols that no rule can name, but that have ports in the same place as UDP.
+const (
+	dccp    policy.Protocol = 33
+	sctp    policy.Protocol = 132
+	udpLite policy.Protocol = 136
+)
+
 const (
 	ipv4HeaderSize = 20
 	tcpHeaderSize  = 20
@@ -31,7 +38,7 @@ type packet struct {
 	// laterFragment is a piece of a larger packet, without the header of the protocol
 	// inside. Nothing below is set for it.
 	laterFragment               bool
-	sourcePort, destinationPort uint16 // For TCP and UDP.
+	sourcePort, destinationPort uint16 // For protocols that have ports.
 	tcpFlags                    byte
 	icmpType                    byte
 	icmpID                      uint16
@@ -60,7 +67,7 @@ func parse(data []byte) (packet, bool) {
 		return p, p.protocol != policy.TCP || offset >= tcpHeaderSize
 	}
 	switch p.protocol {
-	case policy.TCP, policy.UDP:
+	case policy.TCP, policy.UDP, dccp, sctp, udpLite:
 		if len(p.payload) < portsSize {
 			return packet{}, false
 		}

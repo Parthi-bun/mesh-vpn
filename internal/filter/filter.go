@@ -97,7 +97,8 @@ func (f *Filter) Outgoing(key noise.PublicKey, data []byte) {
 		return
 	}
 	packet, ok := parse(data)
-	if !ok || packet.laterFragment {
+	// A packet that this node only forwards mustn't open a way to the node itself.
+	if !ok || packet.laterFragment || packet.source != f.address {
 		return
 	}
 	flow := packet.sentFlow()
