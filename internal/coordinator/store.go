@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // Registers the driver.
@@ -54,6 +56,8 @@ var (
 	errExpired = errors.New("the invite has expired")
 	errUsed    = errors.New("the invite has already been used, or the node is already a member")
 	errOld     = errors.New("there is already a policy with this version or a newer one")
+	errForgets = errors.New("an earlier policy has revoked members that this one doesn't. " +
+		"If it comes from an old copy of the administrator's file, revoke them again")
 )
 
 func openStore(ctx context.Context, path string) (*store, error) {
@@ -158,13 +162,17 @@ func (s *store) claim(ctx context.Context, admin signed.PublicKey, id membership
 }
 
 // setPolicy stores a policy that is newer than all others, and removes the members that it
-// revokes.
+// revokes. It has to include all earlier revocations, because nodes only get to see the
+// newest policy.
 func (s *store) setPolicy(ctx context.Context, version uint64, revoked []membership.ID, document signed.Document) error {
 	encoded, err := json.Marshal(document)
 	if err != nil {
 		return err
 	}
 	return s.transaction(ctx, func(tx *sql.Tx) error {
+		if err := checkForgotten(ctx, tx, revoked); err != nil {
+			return err
+		}
 		result, err := tx.ExecContext(ctx, `
 			INSERT INTO policies (version, policy) SELECT ?, ?
 			WHERE NOT EXISTS (SELECT 1 FROM policies WHERE version >= ?)`,
@@ -185,6 +193,33 @@ func (s *store) setPolicy(ctx context.Context, version uint64, revoked []members
 		}
 		return nil
 	})
+}
+
+// checkForgotten looks for members that were revoked before, but aren't on a new list.
+func checkForgotten(ctx context.Context, tx *sql.Tx, revoked []membership.ID) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM revoked ORDER BY rowid`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var forgotten []string
+	for rows.Next() {
+		var text string
+		var id membership.ID
+		if err := rows.Scan(&text); err != nil {
+			return err
+		}
+		if err := id.UnmarshalText([]byte(text)); err != nil {
+			return err
+		}
+		if !slices.Contains(revoked, id) {
+			forgotten = append(forgotten, text)
+		}
+	}
+	if len(forgotten) > 0 {
+		return fmt.Errorf("%w: %s", errForgets, strings.Join(forgotten, ", "))
+	}
+	return rows.Err()
 }
 
 func requireChange(result sql.Result, otherwise error) error {

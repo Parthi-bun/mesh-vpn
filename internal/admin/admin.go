@@ -38,6 +38,8 @@ type state struct {
 	// Invites are all that have been issued and not revoked, used or not.
 	Invites []membership.Invite `json:"invites"`
 	Policy  policy.Policy       `json:"policy"`
+	// Unconfirmed means that the server may not have the policy yet.
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
 }
 
 // Create makes a new administrator, and stores it in a file that must not exist yet.
@@ -109,7 +111,11 @@ func (a *Admin) client() (*control.Client, error) {
 // Connect sets the server. To check that it works for this administrator, Connect sends it
 // the policy.
 func (a *Admin) Connect(ctx context.Context, server control.Server) error {
-	if err := a.publishTo(ctx, control.NewClient(server), a.state.Policy); err != nil {
+	document, err := a.record(a.state.Policy)
+	if err != nil {
+		return err
+	}
+	if err := a.send(ctx, control.NewClient(server), document); err != nil {
 		return err
 	}
 	a.state.Server = &server
@@ -124,6 +130,9 @@ func (a *Admin) Invite(ctx context.Context, name string, tags []string, valid ti
 	if err != nil {
 		return control.JoinKey{}, err
 	}
+	if len(a.state.Invites) == control.MaxNodes {
+		return control.JoinKey{}, fmt.Errorf("a mesh can't have more than %d members", control.MaxNodes)
+	}
 	if a.find(name) >= 0 {
 		return control.JoinKey{}, fmt.Errorf("%s has already been invited: to replace it, revoke it first", name)
 	}
@@ -131,11 +140,19 @@ func (a *Admin) Invite(ctx context.Context, name string, tags []string, valid ti
 	if err != nil {
 		return control.JoinKey{}, err
 	}
+	// The new node will insist on a policy that is at least as new as this one.
+	if a.state.Unconfirmed {
+		if err := a.publish(ctx, a.state.Policy); err != nil {
+			return control.JoinKey{}, err
+		}
+	}
 	document, key, err := membership.SignInvite(a.key(), membership.Invite{
 		Name:    name,
 		Address: address,
 		Tags:    tags,
 		Expires: time.Now().Add(valid).Truncate(time.Second),
+
+		PolicyVersion: a.state.Policy.Version,
 	})
 	if err != nil {
 		return control.JoinKey{}, err
@@ -182,48 +199,60 @@ func (a *Admin) SetRules(ctx context.Context, rules []policy.Rule) error {
 }
 
 // Revoke removes a member, or withdraws an invite that hasn't been used. This can't be
-// undone, but the name and address become free for a new invite.
-func (a *Admin) Revoke(ctx context.Context, name string) error {
-	i := a.find(name)
-	if i < 0 {
-		return fmt.Errorf("there is no member or invite with the name %q", name)
+// undone, but the name and address become free for a new invite. Instead of a name, it also
+// takes an ID, in case the record comes from an old copy that lacks the member.
+func (a *Admin) Revoke(ctx context.Context, who string) error {
+	var id membership.ID
+	if i := a.find(who); i >= 0 {
+		id = a.state.Invites[i].ID
+	} else if err := id.UnmarshalText([]byte(who)); err != nil {
+		return fmt.Errorf("there is no member or invite with the name %q", who)
 	}
 	p := a.state.Policy
 	// It is already there if an earlier attempt has failed.
-	if id := a.state.Invites[i].ID; !slices.Contains(p.Revoked, id) {
+	if !slices.Contains(p.Revoked, id) {
 		p.Revoked = append(slices.Clone(p.Revoked), id)
 	}
 	if err := a.publish(ctx, p); err != nil {
 		return err
 	}
-	a.state.Invites = slices.Delete(a.state.Invites, i, i+1)
+	a.state.Invites = slices.DeleteFunc(a.state.Invites, func(invite membership.Invite) bool { return invite.ID == id })
 	return a.save()
 }
 
-// publish signs a policy with a new version and puts it in force.
+// publish puts a policy in force.
 func (a *Admin) publish(ctx context.Context, p policy.Policy) error {
-	client, err := a.client()
+	document, err := a.record(p)
 	if err != nil {
 		return err
 	}
-	return a.publishTo(ctx, client, p)
+	client, err := a.client()
+	if err == nil {
+		err = a.send(ctx, client, document)
+	}
+	if err != nil {
+		return fmt.Errorf("%w (the decision is on record, and will be a part of the next one)", err)
+	}
+	return nil
 }
 
-func (a *Admin) publishTo(ctx context.Context, client *control.Client, p policy.Policy) error {
+// record signs a policy with a new version. An attempt to send it that seems to fail may
+// still have reached the server, and nodes may already obey it. So it is on record first,
+// and the next policy won't undo it by accident.
+func (a *Admin) record(p policy.Policy) (signed.Document, error) {
 	p.Version = max(a.state.Policy.Version+1, uint64(time.Now().Unix()))
 	document, err := policy.Sign(a.key(), p)
 	if err != nil {
+		return signed.Document{}, err
+	}
+	a.state.Policy, a.state.Unconfirmed = p, true
+	return document, a.save()
+}
+
+func (a *Admin) send(ctx context.Context, client *control.Client, policy signed.Document) error {
+	if err := client.SetPolicy(ctx, policy); err != nil {
 		return err
 	}
-	// An attempt that seems to fail may still have reached the server. The next policy has
-	// to be newer than this one, and mustn't let anyone back in whom this one has removed.
-	a.state.Policy.Version, a.state.Policy.Revoked = p.Version, p.Revoked
-	if err := a.save(); err != nil {
-		return err
-	}
-	if err := client.SetPolicy(ctx, document); err != nil {
-		return err
-	}
-	a.state.Policy = p
+	a.state.Unconfirmed = false
 	return a.save()
 }

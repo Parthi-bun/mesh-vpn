@@ -309,6 +309,21 @@ func TestRevoke(t *testing.T) {
 	if _, err := s.invite("laptop", "10.90.0.2/16", time.Hour); err != nil {
 		t.Errorf("inviting a replacement: %v", err)
 	}
+
+	err := s.setPolicy(policy.Policy{Version: 2})
+	s.expectRefusal("forgetting the revocation", err, http.StatusConflict)
+	if !strings.Contains(err.Error(), laptop.inviteKey.Public().String()) {
+		t.Errorf("%q doesn't say who was forgotten", err)
+	}
+	if err := s.setPolicy(policy.Policy{Version: 2, Revoked: []membership.ID{laptop.inviteKey.Public()}}); err != nil {
+		t.Errorf("repeating the revocation: %v", err)
+	}
+}
+
+func TestLargeRequest(t *testing.T) {
+	s := start(t)
+	err := s.client.AddInvite(t.Context(), signed.Document{Payload: make([]byte, control.MaxRequestSize)})
+	s.expectRefusal("a request that is too large", err, http.StatusBadRequest)
 }
 
 func TestPolicyOnlyMovesForward(t *testing.T) {

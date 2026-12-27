@@ -144,7 +144,8 @@ func TestRoster(t *testing.T) {
 	}
 	add(false, "invite used twice, after a restart", thief)
 
-	r.SetRevoked([]ID{laptopKey.Public()})
+	r.Revoke([]ID{laptopKey.Public()})
+	r.Revoke(nil)
 	expect("phone")
 	add(false, "revoked member", laptop)
 	add(false, "thief of a revoked invite", thief)

@@ -53,7 +53,8 @@ func adminInit(_ context.Context, args []string) error {
 	fmt.Printf("%v\n", a.PublicKey())
 	fmt.Fprintf(os.Stderr, "\nThis is the administrator's public key. The coordination server needs it:\n"+
 		"  mesh-control -admin %v -host NAME:PORT\n"+
-		"The private key is in %s. Keep a copy in a safe place.\n", a.PublicKey(), *path)
+		"The private key is in %s, together with a record of all decisions.\n"+
+		"Keep a copy in a safe place, and renew it after every change.\n", a.PublicKey(), *path)
 	return nil
 }
 
@@ -89,8 +90,8 @@ func adminInvite(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Println(key.Text())
-	fmt.Fprintf(os.Stderr, "\nThis key works once, within %v. Until then, keep it secret. On %s, run:\n"+
-		"  meshctl up KEY\n", *valid, flags.Arg(0))
+	fmt.Fprintf(os.Stderr, "\nThis key works once, within %v. Until then, keep it secret.\n"+
+		"On %s, run \"meshctl up\", which asks for it.\n", *valid, flags.Arg(0))
 	return nil
 }
 
@@ -117,7 +118,7 @@ func adminPolicy(ctx context.Context, args []string) error {
 }
 
 func adminRevoke(ctx context.Context, args []string) error {
-	flags := newFlags("admin revoke", "NAME")
+	flags := newFlags("admin revoke", "NAME|ID")
 	a, err := openAdmin(flags, args)
 	if err != nil {
 		return err
