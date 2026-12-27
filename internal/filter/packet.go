@@ -57,7 +57,7 @@ func parse(data []byte) (packet, bool) {
 	if offset := int(binary.BigEndian.Uint16(data[6:])&0x1fff) * 8; offset > 0 {
 		p.laterFragment = true
 		// One that overlaps the TCP header could replace flags that have been checked.
-		return p, offset >= tcpHeaderSize
+		return p, p.protocol != policy.TCP || offset >= tcpHeaderSize
 	}
 	switch p.protocol {
 	case policy.TCP, policy.UDP:
@@ -97,8 +97,11 @@ func (p packet) receivedFlow() flow {
 	return flow{p.protocol, p.destinationPort, p.sourcePort}
 }
 
-// starts reports whether the packet certainly starts a new flow. For protocols without
-// connections there is no telling.
+// showsStart reports whether the packet's protocol marks the start of a flow. For all
+// others, whoever sends first has started it.
+func (p packet) showsStart() bool { return p.protocol == policy.TCP || p.protocol == policy.ICMP }
+
+// starts reports whether the packet is marked as the start of a flow.
 func (p packet) starts() bool {
 	switch p.protocol {
 	case policy.TCP:
@@ -109,9 +112,12 @@ func (p packet) starts() bool {
 	return false
 }
 
-// isSYNACK reports whether the packet accepts a connection that the receiver has started.
-func (p packet) isSYNACK() bool {
-	return p.protocol == policy.TCP && p.tcpFlags&(tcpSYN|tcpACK) == tcpSYN|tcpACK
+// canAnswer reports whether the packet can belong to a flow that its receiver has started.
+func (p packet) canAnswer() bool {
+	if p.protocol == policy.ICMP {
+		return p.icmpType == icmpEchoReply
+	}
+	return !p.starts()
 }
 
 func (p packet) isError() bool {

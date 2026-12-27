@@ -10,8 +10,9 @@
 **Consequences**
 
 - When the policy changes, connections that are still permitted don't notice. Those that aren't stop with the next packet. A test keeps two of them busy during a change.
-- The filter has to know who has started a flow. Otherwise the last answer that this node sends on a withdrawn connection would look like the start of a new one, and let the other side back in. So it also records flows that others have started.
-- Up to 4096 flows are remembered for each peer, and the ones that have been idle for longest go first. A peer that opens more only harms itself.
-- For five minutes after a start, the filter assumes that this node has started the TCP connections that it finds. That way they survive a restart.
+- The filter has to know who has started a flow. Otherwise the last answer that this node sends on a withdrawn connection would look like the start of a new one, and let the other side back in. TCP and ping mark the first packet of a flow. For everything else, the filter also records the flows that others have started.
+- Up to 16384 flows are remembered for each peer and kind. If this node starts more, the ones that have been idle for longest go first. If the peer does, the new ones are refused. Forgetting an old one instead would let the peer keep it after its permission is gone.
+- A UDP flow is forgotten after three minutes of silence, or when the node restarts. Whoever sends first after that counts as the one who has started it, because UDP gives no better sign.
+- TCP connections that this node has started don't survive its restart, unless the other side has permission as well. The filter could assume that whatever it finds is its own. But then a restart would revive connections whose permission had been withdrawn.
 - Later fragments of a packet are accepted without a check, because they contain no ports. They are useless without the first one, which is checked.
 - Linux accepts packets for any of its addresses on any interface. A computer on the same Wi-Fi could therefore reach the mesh address of a node directly. A test showed that it works, and so `meshd` adds the `nftables` rules, and doesn't start without them.

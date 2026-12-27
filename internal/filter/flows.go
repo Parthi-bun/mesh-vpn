@@ -1,0 +1,70 @@
+package filter
+
+import (
+	"container/list"
+	"time"
+
+	"meshvpn/internal/policy"
+)
+
+// flow is a conversation with a peer, seen from this node.
+type flow struct {
+	protocol policy.Protocol
+	// The ports for TCP and UDP. For a ping, local is its identifier. Otherwise zero.
+	local, remote uint16
+}
+
+// flows remembers which flows are in use, up to maxFlows of them.
+type flows struct {
+	// timeout is how long a flow may be idle before it is forgotten.
+	timeout time.Duration
+	entries map[flow]*list.Element
+	// recent has a record for each flow, most recently used first.
+	recent list.List
+}
+
+type record struct {
+	flow     flow
+	lastUsed time.Time
+}
+
+func newFlows(timeout time.Duration) *flows {
+	return &flows{timeout: timeout, entries: make(map[flow]*list.Element)}
+}
+
+// use records that a flow is in use. If there are too many, it takes the place of the one
+// that has been idle the longest.
+func (f *flows) use(flow flow) {
+	if element, ok := f.entries[flow]; ok {
+		element.Value.(*record).lastUsed = time.Now()
+		f.recent.MoveToFront(element)
+		return
+	}
+	if f.full() {
+		f.forgetOldest()
+	}
+	f.entries[flow] = f.recent.PushFront(&record{flow, time.Now()})
+}
+
+func (f *flows) contains(flow flow) bool {
+	f.expire()
+	_, ok := f.entries[flow]
+	return ok
+}
+
+// full reports whether another flow would take the place of one that is still in use.
+func (f *flows) full() bool {
+	f.expire()
+	return len(f.entries) == maxFlows
+}
+
+func (f *flows) expire() {
+	for f.recent.Len() > 0 && time.Since(f.recent.Back().Value.(*record).lastUsed) > f.timeout {
+		f.forgetOldest()
+	}
+}
+
+func (f *flows) forgetOldest() {
+	oldest := f.recent.Remove(f.recent.Back()).(*record)
+	delete(f.entries, oldest.flow)
+}

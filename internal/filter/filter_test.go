@@ -67,13 +67,12 @@ type tester struct {
 	filter *Filter
 }
 
-// run tests a filter whose peer has some permissions, long after the filter was started.
+// run tests a filter whose peer has some permissions.
 func run(t *testing.T, test func(t tester), permissions ...policy.Permission) {
 	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
 		x := tester{t, New(me)}
 		x.permit(permissions...)
-		time.Sleep(adoptionPeriod)
 		test(x)
 	})
 }
@@ -181,21 +180,43 @@ func TestWithdrawnPermission(t *testing.T) {
 	}, ssh, dns)
 }
 
-// TestFlood has the peer start so many flows that its old connection is forgotten. After
-// its permission is withdrawn, that must not look like one that this node started.
+// TestFlood has the peer start more flows than the filter can remember. If that pushed out
+// one that is in use, it would look like ours as soon as this node sends the next answer,
+// and stay open without permission.
 func TestFlood(t *testing.T) {
 	run(t, func(t tester) {
-		t.expect(true, "SSH", tcp(them, me, 1000, 22, syn))
+		t.expect(true, "first flow", udp(them, me, 1, 53))
 		for port := range uint16(maxFlows + 10) {
-			t.expect(true, "DNS", udp(them, me, port, 53))
+			t.filter.Incoming(peerKey, udp(them, me, 1000+port, 53))
 		}
-		if n := len(t.filter.peers[peerKey].flows); n != maxFlows {
+		t.expect(true, "flow that is in use", udp(them, me, 1, 53))
+		t.expect(false, "one flow too many", udp(them, me, 1000+maxFlows, 53))
+		if n := len(t.filter.peers[peerKey].theirs.entries); n != maxFlows {
 			t.Errorf("%d flows are remembered, want %d", n, maxFlows)
 		}
+
+		t.permit()
+		t.send(udp(me, them, 53, 1))
+		t.expect(false, "first flow without permission", udp(them, me, 1, 53))
+
 		t.permit(dns)
-		t.send(tcp(me, them, 22, 1000, ack))
-		t.expect(false, "SSH without permission", tcp(them, me, 1000, 22, ack))
-	}, ssh, dns)
+		time.Sleep(otherTimeout + time.Second)
+		t.expect(true, "new flow after the flood", udp(them, me, 1000+maxFlows, 53))
+	}, dns)
+}
+
+// TestManyFlows has this node start more flows than the filter can remember.
+func TestManyFlows(t *testing.T) {
+	run(t, func(t tester) {
+		t.send(tcp(me, them, 4000, 443, syn))
+		for port := range uint16(maxFlows + 1) {
+			t.send(udp(me, them, port, 53))
+		}
+		t.expect(false, "answer in the oldest flow", udp(them, me, 53, 0))
+		t.expect(true, "answer in the second", udp(them, me, 53, 1))
+		t.expect(true, "answer in the newest", udp(them, me, 53, maxFlows))
+		t.expect(true, "TCP connection that is even older", tcp(them, me, 443, 4000, ack))
+	})
 }
 
 func TestIdleFlowsAreForgotten(t *testing.T) {
@@ -211,25 +232,24 @@ func TestIdleFlowsAreForgotten(t *testing.T) {
 		t.expect(true, "quiet TCP connection", tcp(them, me, 443, 4000, ack))
 		time.Sleep(tcpTimeout + time.Second)
 		t.expect(false, "idle TCP connection", tcp(them, me, 443, 4000, ack))
-		if n := len(t.filter.peers[peerKey].flows); n != 0 {
-			t.Errorf("%d flows are still remembered", n)
+		if p := t.filter.peers[peerKey]; len(p.ourTCP.entries)+len(p.ourOthers.entries) > 0 {
+			t.Error("idle flows are still remembered")
 		}
 	})
 }
 
-// TestRestart sees connections whose beginning the filter has missed.
+// TestRestart sees connections whose beginning the filter has missed. Nothing shows who
+// started them, so only a permission helps.
 func TestRestart(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		x := tester{t, New(me)}
-		x.permit()
-		x.send(tcp(me, them, 4000, 443, ack))
-		x.expect(true, "connection from before the restart", tcp(them, me, 443, 4000, ack))
-		x.send(tcp(me, them, 22, 1000, synAck))
-		x.expect(false, "connection that the peer started", tcp(them, me, 1000, 22, ack))
-		time.Sleep(adoptionPeriod)
-		x.send(tcp(me, them, 4001, 443, ack))
-		x.expect(false, "unknown connection much later", tcp(them, me, 443, 4001, ack))
-	})
+	run(t, func(t tester) {
+		t.send(tcp(me, them, 4000, 443, ack))
+		t.expect(false, "connection to the peer", tcp(them, me, 443, 4000, ack))
+		t.send(tcp(me, them, 22, 1000, ack))
+		t.expect(true, "connection that is permitted", tcp(them, me, 1000, 22, ack))
+		t.permit()
+		t.send(tcp(me, them, 22, 1000, ack))
+		t.expect(false, "the same without permission", tcp(them, me, 1000, 22, ack))
+	}, ssh)
 }
 
 func TestICMPErrors(t *testing.T) {
@@ -242,6 +262,16 @@ func TestICMPErrors(t *testing.T) {
 		t.expect(false, "error about another destination", icmp(them, me, icmpUnreachable, 0, udp(me, me, 4000, 53)))
 		t.expect(false, "error without a cause", icmp(them, me, icmpUnreachable, 0, nil))
 		t.expect(false, "redirect", icmp(them, me, 5, 0, sent))
+
+		// Messages without an identifier must not pass for the answer to ping 0.
+		t.send(icmp(me, them, icmpEchoRequest, 0, nil))
+		t.expect(true, "answer to ping 0", icmp(them, me, icmpEchoReply, 0, nil))
+		t.expect(false, "redirect during ping 0", icmp(them, me, 5, 0, sent))
+
+		answer := tcp(me, them, 22, 1000, ack)
+		t.expect(false, "error about a forbidden connection", icmp(them, me, icmpUnreachable, 0, answer))
+		t.permit(ssh)
+		t.expect(true, "error about a permitted connection", icmp(them, me, icmpUnreachable, 0, answer))
 	})
 }
 
@@ -251,6 +281,7 @@ func TestFragments(t *testing.T) {
 		t.expect(false, "forbidden first fragment", fragment(udp(them, me, 1000, 54), 0))
 		t.expect(true, "later fragment", fragment(udp(them, me, 0, 0), 1400))
 		t.expect(false, "fragment over the TCP header", fragment(tcp(them, me, 0, 0, syn), 8))
+		t.expect(true, "fragment after the UDP header", fragment(udp(them, me, 0, 0), 8))
 	}, dns)
 }
 
