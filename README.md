@@ -9,7 +9,7 @@ A VPN written in Go that speaks the [WireGuard protocol](https://www.wireguard.c
 | Part | State |
 |---|---|
 | Linux lab and CI | Done |
-| Unencrypted tunnel, to learn the data path | In progress |
+| Unencrypted tunnel, to show the data path | Done |
 | WireGuard protocol | In progress |
 | NAT lab | Planned |
 | Coordination server | Planned |
@@ -30,6 +30,8 @@ lab/vm.sh run lab/stock.sh
 ```
 
 [docs/handshake.md](docs/handshake.md) explains what each field in that output is for.
+
+`cmd/plaintun` is the smallest possible tunnel, with no encryption. It shows how a packet travels from an application, through a TUN device and a UDP datagram, to an application on the other side.
 
 Unit tests also run directly on macOS:
 

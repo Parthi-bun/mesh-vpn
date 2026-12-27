@@ -2,7 +2,7 @@
 // module so that they never become dependencies of the VPN itself.
 module meshvpn/tools
 
-go 1.26
+go 1.26.0
 
 tool (
 	golang.zx2c4.com/wireguard
