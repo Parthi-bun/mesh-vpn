@@ -25,6 +25,10 @@ const (
 	AddressAndPortDependent
 )
 
+func (b Behaviour) String() string {
+	return [...]string{"endpoint-independent", "address-dependent", "address-and-port-dependent"}[b]
+}
+
 // NAT describes how a router treats the hosts behind it.
 type NAT struct {
 	// Mapping says when packets from one internal port share an external port. Of the

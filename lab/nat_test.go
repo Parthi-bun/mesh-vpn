@@ -117,7 +117,7 @@ func TestNATBehaviour(t *testing.T) {
 				samePort := inside.seenBy(t, remote.otherPort) == first
 				sameAddress := inside.seenBy(t, remote.otherAddress) == first
 				if got := behaviour(samePort, sameAddress); got != want.mapping {
-					t.Errorf("mapping behaviour is %d, want %d", got, want.mapping)
+					t.Errorf("mapping behaviour is %s, want %s", got, want.mapping)
 				}
 			})
 
@@ -138,7 +138,7 @@ func TestNATBehaviour(t *testing.T) {
 					got = append(got, message)
 				}
 				if got := behaviour(slices.Contains(got, "other port"), slices.Contains(got, "other address")); got != want.filtering {
-					t.Errorf("filtering behaviour is %d, want %d", got, want.filtering)
+					t.Errorf("filtering behaviour is %s, want %s", got, want.filtering)
 				}
 
 				// Hole punching depends on this: a packet that arrived too early must not

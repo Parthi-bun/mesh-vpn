@@ -11,7 +11,7 @@ A VPN written in Go that speaks the [WireGuard protocol](https://www.wireguard.c
 | Linux lab and CI | Done |
 | Unencrypted tunnel, to show the data path | Done |
 | WireGuard protocol, tested against the kernel's implementation and `wireguard-go` | Done |
-| NAT lab | Planned |
+| NAT lab with seven kinds of internet access, and a probe that recognises them | Done |
 | Coordination server | Planned |
 | NAT traversal and relay | Planned |
 
@@ -51,6 +51,12 @@ Keep `-count=1`: the tests build `meshd` themselves, so Go doesn't notice when i
 lab/vm.sh run env MESHVPN_SOAK=24h go test -tags lab -count=1 -v -run TestSoak -timeout 25h ./lab
 ```
 
+The lab also simulates the ways in which a node can be connected to the internet: with a public address, behind five kinds of NAT, or on a network that blocks UDP. [lab/README.md](lab/README.md) shows how that works, and [docs/nat-matrix.md](docs/nat-matrix.md) predicts which pairs will be able to connect directly. To run only these tests:
+
+```bash
+lab/vm.sh run go test -tags lab -count=1 -v -run 'NAT|UDPBlocked|Mapping|Impair' ./lab
+```
+
 Fuzz tests cover everything that parses untrusted input. This runs all of them at once:
 
 ```bash
@@ -88,6 +94,16 @@ sudo ip address add 10.0.0.1/24 dev mesh0
 
 The other side can run `meshd` or any other WireGuard implementation.
 
+### What kind of NAT am I behind?
+
+`natprobe` finds out by asking a STUN server that supports [RFC 5780](https://www.rfc-editor.org/rfc/rfc5780):
+
+```bash
+go run ./cmd/natprobe SERVER:3478
+```
+
+It reports how the NAT assigns ports, whose packets it accepts, and which private routers are on the way. Finding the routers needs Linux, and without them a carrier-grade NAT is reported as port-restricted.
+
 ### Limits
 
 - Endpoints must be IP addresses, not host names.
@@ -108,6 +124,8 @@ The other side can run `meshd` or any other WireGuard implementation.
 | `internal/wire`, `internal/packet` | Message and packet formats |
 | `internal/config` | The configuration file |
 | `internal/tun` | Virtual network interfaces |
+| `cmd/natprobe`, `internal/natprobe` | Recognises the kind of NAT that a machine is behind |
+| `internal/stun` | The messages that tell a node its public address |
 | `lab` | Integration tests in Linux network namespaces |
 
 [docs/decisions](docs/decisions/README.md) explains the choices behind the design.

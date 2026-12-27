@@ -8,3 +8,4 @@ Each file covers one choice that shapes the code: what was chosen, what else was
 4. [One mutex per peer](0004-one-mutex-per-peer.md)
 5. [Routing with hash maps](0005-routing-with-hash-maps.md)
 6. [Differences from the kernel's timers](0006-differences-from-kernel-timers.md)
+7. [Simulated NATs from nftables maps](0007-nats-from-nftables-maps.md)

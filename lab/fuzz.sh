@@ -22,6 +22,7 @@ readonly targets=(
 	device:FuzzReceive
 	packet:FuzzParse
 	replay:FuzzAgainstReference
+	stun:FuzzParse
 	wire:FuzzParse
 )
 
