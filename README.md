@@ -10,7 +10,7 @@ A VPN written in Go that speaks the [WireGuard protocol](https://www.wireguard.c
 |---|---|
 | Linux lab and CI | Done |
 | Unencrypted tunnel, to show the data path | Done |
-| WireGuard protocol | In progress |
+| WireGuard protocol, tested against the kernel's implementation and `wireguard-go` | Done |
 | NAT lab | Planned |
 | Coordination server | Planned |
 | NAT traversal and relay | Planned |
@@ -49,6 +49,12 @@ Add `-short` to skip the test that waits for a rekey, which takes two and a half
 
 ```bash
 lab/vm.sh run env MESHVPN_SOAK=24h go test -tags lab -v -run TestSoak -timeout 25h ./lab
+```
+
+Fuzz tests cover everything that parses untrusted input. This runs all of them at once:
+
+```bash
+lab/fuzz.sh 1m
 ```
 
 ## Using it
@@ -100,7 +106,11 @@ The other side can run `meshd` or any other WireGuard implementation.
 | `internal/replay` | Rejection of repeated messages |
 | `internal/allowedips` | Which peer owns which address |
 | `internal/wire`, `internal/packet` | Message and packet formats |
+| `internal/config` | The configuration file |
 | `internal/tun` | Virtual network interfaces |
+| `lab` | Integration tests in Linux network namespaces |
+
+[docs/decisions](docs/decisions/README.md) explains the choices behind the design.
 
 ---
 
