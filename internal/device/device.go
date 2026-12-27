@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"meshvpn/internal/allowedips"
@@ -59,12 +60,25 @@ type Conn interface {
 	Close() error
 }
 
+// Filter decides which packets from peers may reach the operating system. Its methods
+// are called from different goroutines.
+type Filter interface {
+	// Outgoing is told about every packet for a peer, so that answers to it can be
+	// let in. It must not keep the packet.
+	Outgoing(peer noise.PublicKey, packet []byte)
+	// Incoming reports whether to accept a packet from a peer. The packet is valid,
+	// and its source address belongs to the peer.
+	Incoming(peer noise.PublicKey, packet []byte) bool
+}
+
 // Config describes a node and the peers it talks to.
 type Config struct {
 	PrivateKey noise.PrivateKey
 	Peers      []PeerConfig
 	// MTU is the size of the largest packet that the TUN device delivers.
 	MTU int
+	// Filter may be nil, to accept everything that peers send.
+	Filter Filter
 }
 
 // PeerConfig describes one peer.
@@ -74,7 +88,7 @@ type PeerConfig struct {
 	// AllowedIPs are the addresses inside the tunnel that belong to this peer.
 	AllowedIPs []netip.Prefix
 	// Endpoint is where to reach the peer. If it isn't valid, the peer has to make
-	// contact first. It is updated whenever the peer is heard from elsewhere.
+	// contact first. The device replaces it whenever the peer is heard from elsewhere.
 	Endpoint netip.AddrPort
 	// PersistentKeepalive is how often to send something to the peer even if there
 	// is nothing to say, which keeps NAT mappings alive. Zero disables it.
@@ -87,14 +101,23 @@ type Device struct {
 	mtu      int
 	tun      TUN
 	conn     Conn
+	filter   Filter
 	log      *slog.Logger
 
-	// These don't change after New.
-	peers  map[noise.PublicKey]*peer
-	routes allowedips.Table[*peer]
-
+	// peers is replaced as a whole, so packets never wait for a change to finish.
+	peers      atomic.Pointer[peerTable]
 	indices    indexTable
 	handshakes chan handshakeMessage
+
+	// mu is held while peers are replaced, started or stopped.
+	mu      sync.Mutex
+	running bool
+}
+
+// peerTable is the peers at one moment. It doesn't change once it is in use.
+type peerTable struct {
+	byKey  map[noise.PublicKey]*peer
+	routes allowedips.Table[*peer]
 }
 
 // New prepares a node. If it succeeds, Run closes tun and conn. If it fails, that is
@@ -112,38 +135,99 @@ func New(config Config, tun TUN, conn Conn, log *slog.Logger) (*Device, error) {
 		mtu:        config.MTU,
 		tun:        tun,
 		conn:       conn,
+		filter:     config.Filter,
 		log:        log,
-		peers:      make(map[noise.PublicKey]*peer),
 		handshakes: make(chan handshakeMessage, handshakeQueueSize),
 	}
-	owners := make(map[netip.Prefix]noise.PublicKey)
-	for _, pc := range config.Peers {
-		if err := d.addPeer(pc, owners); err != nil {
-			return nil, fmt.Errorf("peer %v: %w", pc.PublicKey, err)
-		}
+	d.peers.Store(new(peerTable))
+	if err := d.SetPeers(config.Peers); err != nil {
+		return nil, err
 	}
 	return d, nil
 }
 
-// addPeer adds a peer and its routes. The owners map detects overlapping ones.
-func (d *Device) addPeer(config PeerConfig, owners map[netip.Prefix]noise.PublicKey) error {
-	if config.PublicKey == d.identity.PublicKey() {
-		return errors.New("has the same key as this node")
+// SetPeers replaces the list of peers. It may be called at any time. Peers that were
+// already in the list keep their sessions, so their connections aren't interrupted. They
+// also keep the endpoint that the device has learned, unless the configured one is new.
+// If there is an error, nothing changes.
+func (d *Device) SetPeers(configs []PeerConfig) error {
+	if err := d.checkPeers(configs); err != nil {
+		return err
 	}
-	if _, exists := d.peers[config.PublicKey]; exists {
-		return errors.New("is listed twice")
-	}
-	p := newPeer(d, config)
-	d.peers[config.PublicKey] = p
-	for _, prefix := range config.AllowedIPs {
-		prefix = prefix.Masked()
-		if owner, taken := owners[prefix]; taken {
-			return fmt.Errorf("allowed IPs %v already belong to %v", prefix, owner)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	old := d.peers.Load()
+	table := &peerTable{byKey: make(map[noise.PublicKey]*peer, len(configs))}
+	for _, config := range configs {
+		p, exists := old.byKey[config.PublicKey]
+		if exists {
+			p.update(config)
+		} else {
+			p = newPeer(d, config)
 		}
-		owners[prefix] = config.PublicKey
-		d.routes.Insert(prefix, p)
+		table.byKey[config.PublicKey] = p
+		for _, prefix := range config.AllowedIPs {
+			table.routes.Insert(prefix, p)
+		}
+	}
+	d.peers.Store(table)
+
+	for key, p := range old.byKey {
+		if _, kept := table.byKey[key]; !kept {
+			p.stop()
+		}
+	}
+	if d.running {
+		for key, p := range table.byKey {
+			if _, existed := old.byKey[key]; !existed {
+				p.start()
+			}
+		}
 	}
 	return nil
+}
+
+// checkPeers looks for contradictions in a list of peers.
+func (d *Device) checkPeers(configs []PeerConfig) error {
+	listed := make(map[noise.PublicKey]bool)
+	owners := make(map[netip.Prefix]noise.PublicKey)
+	for _, config := range configs {
+		key := config.PublicKey
+		if key == d.identity.PublicKey() {
+			return fmt.Errorf("peer %v: has the same key as this node", key)
+		}
+		if listed[key] {
+			return fmt.Errorf("peer %v: is listed twice", key)
+		}
+		listed[key] = true
+		for _, prefix := range config.AllowedIPs {
+			prefix = prefix.Masked()
+			if owner, taken := owners[prefix]; taken {
+				return fmt.Errorf("peer %v: allowed IPs %v already belong to %v", key, prefix, owner)
+			}
+			owners[prefix] = key
+		}
+	}
+	return nil
+}
+
+// PeerStatus describes the connection to a peer.
+type PeerStatus struct {
+	PublicKey noise.PublicKey
+	Endpoint  netip.AddrPort // Not valid if it isn't known.
+	// LastHandshake is zero if there hasn't been one.
+	LastHandshake time.Time
+	// Sent and Received count the bytes of encrypted packets.
+	Sent, Received uint64
+}
+
+// Peers returns the state of every peer, in no particular order.
+func (d *Device) Peers() []PeerStatus {
+	var all []PeerStatus
+	for _, p := range d.peers.Load().byKey {
+		all = append(all, p.status())
+	}
+	return all
 }
 
 // Run carries traffic until ctx is cancelled, which is not an error, or until the
@@ -156,22 +240,31 @@ func (d *Device) Run(ctx context.Context) error {
 	loops.Go(func() { stop(d.encryptOutgoing()) })
 	loops.Go(func() { stop(d.receiveDatagrams()) })
 	loops.Go(func() { d.processHandshakes(running) })
-	for _, p := range d.peers {
-		p.start()
-	}
+	d.setRunning(true)
 
 	// Closing both ends unblocks the loops, whichever of them stopped first.
 	<-running.Done()
 	closeErr := errors.Join(d.tun.Close(), d.conn.Close())
 	loops.Wait()
-	for _, p := range d.peers {
-		p.stop()
-	}
+	d.setRunning(false)
 
 	if ctx.Err() != nil {
 		return closeErr
 	}
 	return context.Cause(running)
+}
+
+func (d *Device) setRunning(running bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.running = running
+	for _, p := range d.peers.Load().byKey {
+		if running {
+			p.start()
+		} else {
+			p.stop()
+		}
+	}
 }
 
 // encryptOutgoing sends every packet that the operating system routes into the
@@ -188,10 +281,13 @@ func (d *Device) encryptOutgoing() error {
 			d.log.Debug("dropped outgoing packet", "reason", err)
 			continue
 		}
-		p, ok := d.routes.Lookup(header.Destination)
+		p, ok := d.peers.Load().routes.Lookup(header.Destination)
 		if !ok {
 			d.log.Debug("dropped outgoing packet", "reason", "no peer has this address", "destination", header.Destination)
 			continue
+		}
+		if d.filter != nil {
+			d.filter.Outgoing(p.publicKey, buffer[:n])
 		}
 		p.sendPacket(buffer[:n])
 	}
@@ -247,7 +343,7 @@ func (d *Device) receiveTransport(datagram []byte, source netip.AddrPort) {
 		return
 	}
 	isKeepalive := len(plaintext) == 0
-	s.peer.receivedTransport(s, source, !isKeepalive)
+	s.peer.receivedTransport(s, source, len(datagram), !isKeepalive)
 	if isKeepalive {
 		return
 	}
@@ -258,11 +354,16 @@ func (d *Device) receiveTransport(datagram []byte, source netip.AddrPort) {
 		return
 	}
 	// The peer has proven who it is, but not that it may use this address.
-	if owner, ok := d.routes.Lookup(header.Source); !ok || owner != s.peer {
+	if owner, ok := d.peers.Load().routes.Lookup(header.Source); !ok || owner != s.peer {
 		s.peer.log.Debug("dropped incoming packet", "reason", "source address isn't allowed", "address", header.Source)
 		return
 	}
-	if _, err := d.tun.Write(plaintext[:header.Length]); err != nil {
+	packet := plaintext[:header.Length]
+	if d.filter != nil && !d.filter.Incoming(s.peer.publicKey, packet) {
+		s.peer.log.Debug("dropped incoming packet", "reason", "refused by filter", "address", header.Source)
+		return
+	}
+	if _, err := d.tun.Write(packet); err != nil {
 		s.peer.log.Debug("dropped incoming packet", "reason", err)
 	}
 }

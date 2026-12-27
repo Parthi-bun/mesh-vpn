@@ -27,13 +27,22 @@ type peer struct {
 	device    *Device
 	log       *slog.Logger
 	publicKey noise.PublicKey
-	psk       noise.PresharedKey
 
-	mu       sync.Mutex
-	endpoint netip.AddrPort
-	stamper  *cookie.Stamper
-	keys     keyring
-	timers   timers
+	mu sync.Mutex
+	// stopped means that the peer has been removed, or that the device has stopped. A
+	// packet or message that was already on its way may still cause an event.
+	stopped bool
+
+	psk noise.PresharedKey
+	// endpoint is where the peer was last heard from. It starts as the configured one.
+	endpoint, configuredEndpoint netip.AddrPort
+
+	stamper *cookie.Stamper
+	keys    keyring
+	timers  timers
+
+	lastSession    time.Time
+	sent, received uint64
 
 	// pending is a handshake that this node started and that has no response yet.
 	pending           *pendingHandshake
@@ -56,38 +65,95 @@ type pendingHandshake struct {
 
 func newPeer(d *Device, config PeerConfig) *peer {
 	p := &peer{
-		device:    d,
-		log:       d.log.With("peer", config.PublicKey),
-		publicKey: config.PublicKey,
-		psk:       config.PresharedKey,
-		endpoint:  config.Endpoint,
-		stamper:   cookie.NewStamper(config.PublicKey),
+		device:             d,
+		log:                d.log.With("peer", config.PublicKey),
+		publicKey:          config.PublicKey,
+		psk:                config.PresharedKey,
+		endpoint:           config.Endpoint,
+		configuredEndpoint: config.Endpoint,
+		stamper:            cookie.NewStamper(config.PublicKey),
 	}
 	p.keys.retire = func(s *session) { d.indices.release(s.localIndex) }
 	p.timers = newTimers(p, config.PersistentKeepalive)
 	return p
 }
 
-// start is the event that the device has started.
-func (p *peer) start() {
+// begin locks the peer for an event. If it returns false, the peer has stopped, isn't
+// locked, and has to be left alone.
+func (p *peer) begin() bool {
 	p.mu.Lock()
+	if p.stopped {
+		p.mu.Unlock()
+		return false
+	}
+	return true
+}
+
+// start is the event that the device has started, or that the peer has been added to a
+// running one.
+func (p *peer) start() {
+	if !p.begin() {
+		return
+	}
 	defer p.mu.Unlock()
 	if p.timers.persistentInterval > 0 {
 		p.sendKeepalive()
 	}
 }
 
-// stop is the event that the device has stopped. Nothing may use the peer after.
+// stop is the event that the device has stopped, or that the peer has been removed.
+// There are no events after it.
 func (p *peer) stop() {
-	p.mu.Lock()
+	if !p.begin() {
+		return
+	}
 	defer p.mu.Unlock()
+	p.stopped = true
 	p.timers.stopAll()
 	p.forgetKeys()
+	p.staged = nil
+}
+
+// update is the event that the configuration has been replaced. The current session stays
+// in use, and a new preshared key counts from the next handshake.
+func (p *peer) update(config PeerConfig) {
+	if !p.begin() {
+		return
+	}
+	defer p.mu.Unlock()
+	p.psk = config.PresharedKey
+	if config.Endpoint != p.configuredEndpoint {
+		p.configuredEndpoint = config.Endpoint
+		if config.Endpoint.IsValid() {
+			p.endpoint = config.Endpoint
+		}
+	}
+	if config.PersistentKeepalive != p.timers.persistentInterval {
+		p.timers.persistentInterval = config.PersistentKeepalive
+		p.timers.persistentKeepalive.stop()
+	}
+	if p.timers.persistentInterval > 0 && !p.timers.persistentKeepalive.pending() {
+		p.sendKeepalive()
+	}
+}
+
+func (p *peer) status() PeerStatus {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return PeerStatus{
+		PublicKey:     p.publicKey,
+		Endpoint:      p.endpoint,
+		LastHandshake: p.lastSession,
+		Sent:          p.sent,
+		Received:      p.received,
+	}
 }
 
 // sendPacket is the event that the operating system has a packet for the peer.
 func (p *peer) sendPacket(packet []byte) {
-	p.mu.Lock()
+	if !p.begin() {
+		return
+	}
 	defer p.mu.Unlock()
 	if !p.endpoint.IsValid() {
 		p.log.Debug("dropped outgoing packet", "reason", "endpoint isn't known yet")
@@ -103,10 +169,13 @@ func (p *peer) sendPacket(packet []byte) {
 
 // receivedTransport is the event that a transport message has arrived from the
 // peer and proved to be authentic.
-func (p *peer) receivedTransport(s *session, source netip.AddrPort, hasData bool) {
-	p.mu.Lock()
+func (p *peer) receivedTransport(s *session, source netip.AddrPort, size int, hasData bool) {
+	if !p.begin() {
+		return
+	}
 	defer p.mu.Unlock()
 	p.endpoint = source
+	p.received += uint64(size)
 	if p.keys.confirm(s) {
 		p.sessionEstablished(s)
 		p.transmitStaged(s)
@@ -123,7 +192,9 @@ func (p *peer) receivedTransport(s *session, source netip.AddrPort, hasData bool
 
 // receivedInitiation is the event that the peer has started a handshake.
 func (p *peer) receivedInitiation(handshake *noise.Responder, source netip.AddrPort) {
-	p.mu.Lock()
+	if !p.begin() {
+		return
+	}
 	defer p.mu.Unlock()
 	if !handshake.Timestamp.After(p.newestInitiation) {
 		p.log.Debug("dropped handshake initiation", "source", source, "reason", errReplayed)
@@ -156,7 +227,9 @@ func (p *peer) receivedInitiation(handshake *noise.Responder, source netip.AddrP
 // receivedResponse is the event that something has answered a handshake that this
 // node started.
 func (p *peer) receivedResponse(response *wire.Response, source netip.AddrPort) {
-	p.mu.Lock()
+	if !p.begin() {
+		return
+	}
 	defer p.mu.Unlock()
 	if p.pending == nil || p.pending.index != response.Receiver {
 		p.log.Debug("dropped handshake response", "source", source, "reason", "no handshake is waiting for it")
@@ -187,7 +260,9 @@ func (p *peer) receivedResponse(response *wire.Response, source netip.AddrPort) 
 // receivedCookieReply is the event that the peer, or someone pretending to be the
 // peer, wants proof of this node's address before it does a handshake.
 func (p *peer) receivedCookieReply(reply *wire.CookieReply) {
-	p.mu.Lock()
+	if !p.begin() {
+		return
+	}
 	defer p.mu.Unlock()
 	if err := p.stamper.ReadReply(reply); err != nil {
 		p.log.Debug("dropped cookie reply", "reason", err)
@@ -248,6 +323,7 @@ func (p *peer) sessionEstablished(s *session) {
 	if s.initiator {
 		role = "initiator"
 	}
+	p.lastSession = time.Now()
 	p.log.Info("session established", "role", role, "endpoint", p.endpoint)
 	p.handshakeCompleted()
 }
@@ -284,6 +360,7 @@ func (p *peer) sendKeepalive() {
 // transmit encrypts and sends a packet, or a keepalive if it is empty.
 func (p *peer) transmit(s *session, packet []byte) {
 	p.buffer = s.seal(p.buffer, packet, p.device.mtu)
+	p.sent += uint64(len(p.buffer))
 	p.write(p.buffer)
 	p.authenticatedSent()
 	if len(packet) > 0 {

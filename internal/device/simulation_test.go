@@ -173,6 +173,7 @@ type node struct {
 	inner  netip.Addr     // Its address inside the tunnel.
 	outer  netip.AddrPort // Its address on the simulated network.
 
+	filter Filter // May be nil.
 	device *Device
 	tun    *fakeTUN
 	conn   *fakeConn
@@ -207,7 +208,7 @@ func (n *node) start(t *testing.T, network *network, peers ...PeerConfig) {
 	t.Helper()
 	n.tun, n.conn = newFakeTUN(), network.listen(n.outer)
 	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	device, err := New(Config{PrivateKey: n.key, MTU: testMTU, Peers: peers}, n.tun, n.conn, log)
+	device, err := New(Config{PrivateKey: n.key, MTU: testMTU, Peers: peers, Filter: n.filter}, n.tun, n.conn, log)
 	if err != nil {
 		t.Fatal(err)
 	}

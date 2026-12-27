@@ -71,7 +71,7 @@ func (d *Device) processInitiation(message handshakeMessage) {
 		d.log.Debug("dropped handshake initiation", "source", message.source, "reason", err)
 		return
 	}
-	p, known := d.peers[handshake.Remote]
+	p, known := d.peers.Load().byKey[handshake.Remote]
 	if !known {
 		d.log.Debug("dropped handshake initiation", "source", message.source, "reason", "unknown peer")
 		return

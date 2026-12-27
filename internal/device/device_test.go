@@ -274,7 +274,7 @@ func TestDeadPeerIsNoticed(t *testing.T) {
 		alice.send(bob, "before")
 		expect(t, bob, "before")
 
-		for _, p := range bob.device.peers {
+		for _, p := range bob.device.peers.Load().byKey {
 			p.mu.Lock()
 			p.forgetKeys()
 			p.mu.Unlock()
@@ -365,7 +365,7 @@ func TestExhaustedCounterForcesNewSession(t *testing.T) {
 		alice.send(bob, "one")
 		expect(t, bob, "one")
 		time.Sleep(rekeyTimeout) // Handshakes are never closer together than this.
-		for _, p := range alice.device.peers {
+		for _, p := range alice.device.peers.Load().byKey {
 			p.mu.Lock()
 			p.keys.current.nextCounter = rejectAfterMessages
 			p.mu.Unlock()
@@ -805,7 +805,7 @@ func FuzzReceive(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
-	p := d.peers[noise.PublicKey{9}]
+	p := d.peers.Load().byKey[noise.PublicKey{9}]
 	s := newSession(p, noise.SessionKeys{Receive: [32]byte{1}}, 1, 1, false)
 	d.indices.entries = map[uint32]indexEntry{1: {peer: p, session: s}}
 	guard := newGuard(d.identity.PublicKey())
