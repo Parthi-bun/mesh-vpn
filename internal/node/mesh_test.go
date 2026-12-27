@@ -452,6 +452,26 @@ func TestJoinIsRepeatable(t *testing.T) {
 	}
 }
 
+// TestNoMemory has a node that can't write to its disk.
+func TestNoMemory(t *testing.T) {
+	t.Parallel()
+	m := newMesh(t)
+	n := &testNode{T: t, dir: newDir(t), address: netip.MustParseAddr("10.90.0.1")}
+	if err := Join(t.Context(), n.dir, m.invite("laptop", "10.90.0.1/16")); err != nil {
+		t.Fatal(err)
+	}
+	// A directory can't be replaced by a file.
+	if err := os.MkdirAll(filepath.Join(n.dir, networkFile, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	n.start()
+	web := m.join("web", "10.90.0.3/16")
+	m.setPolicy(policy.Policy{Version: 1, Rules: allowDNS})
+	n.waitUntil("it knows everything", func(s Status) bool { return hasPeers(1)(s) && hasPolicy(1)(s) })
+	web.waitUntil("it knows everything", func(s Status) bool { return hasPeers(1)(s) && hasPolicy(1)(s) })
+	web.mustReach(n, 1000, 53)
+}
+
 func TestStop(t *testing.T) {
 	t.Parallel()
 	m := newMesh(t)

@@ -130,7 +130,8 @@ func start(config Config) (*node, error) {
 		return nil, errors.Join(err, tunnel.Close(), conn.Close())
 	}
 	n.log.Info("tunnel is up", "name", n.view.self.Name, "address", address, "port", n.port, "peers", len(n.view.others()))
-	return n, n.save()
+	n.save()
+	return n, nil
 }
 
 // listenUDP prefers the port that the node had before, which others may still use.
@@ -142,8 +143,13 @@ func listenUDP(port uint16) (*net.UDPConn, error) {
 	return conn, err
 }
 
-func (n *node) save() error {
-	return jsonfile.Write(filepath.Join(n.dir, networkFile), memory{ListenPort: n.port, Network: n.view.network()})
+// save remembers the mesh for the next start. The node works without it, so a full disk is
+// no reason to stop.
+func (n *node) save() {
+	last := memory{ListenPort: n.port, Network: n.view.network()}
+	if err := jsonfile.Write(filepath.Join(n.dir, networkFile), last); err != nil {
+		n.log.Error("can't remember the mesh", "error", err)
+	}
 }
 
 // followServer keeps the node up to date until ctx is cancelled.
@@ -197,9 +203,7 @@ func (n *node) update(network control.Network) {
 	if err := n.device.SetPeers(n.view.peers()); err != nil {
 		n.log.Error("can't update the tunnel", "error", err)
 	}
-	if err := n.save(); err != nil {
-		n.log.Error("can't remember the mesh", "error", err)
-	}
+	n.save()
 }
 
 // Status describes a running node.
