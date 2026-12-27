@@ -10,8 +10,13 @@
 
 **Consequences**
 
-- If the first two packets from a port leave at the same moment on different cores, they could get different external ports. The gap is a few microseconds, and a client that waits for its first answer never meets it.
-- The router must drop unsolicited packets silently. If it answered them, the kernel would track that exchange, and a host inside that contacts the same sender afterwards would get another external port. Hole punching would then fail for a reason that is hard to find. A test covers this.
-- Incoming packets keep only their own flow alive, not the mapping. RFC 4787 allows routers to do either, so nodes have to send something to keep a mapping.
+- The kernel tracks flows and the maps track ports, and the two have to agree. Three rules see to that, each with a test that fails without it:
+  - Packets in either direction refresh the maps, just as they refresh the kernel's record. Otherwise a port that is only received on would expire in the maps, and the next flow would get a second port while the first is still in use.
+  - The kernel gives two hosts the same external port if they talk to different destinations. The router drops the first packet of a flow whose port belongs to another host, and the next attempt gets a new port.
+  - If the first packets from a port leave at the same moment on different cores, only one may choose the external port. The others are dropped.
+- So a first packet is lost now and then. UDP software has to cope with that anyway.
+- The router must drop unsolicited packets silently. If it answered them, the kernel would track that exchange, and a host inside that contacts the same sender afterwards would get another external port. Hole punching would then fail for a reason that is hard to find. A test covers this too.
+- RFC 4787 allows routers to ignore incoming packets when they decide whether a mapping is still in use. Some real ones do, so nodes should send something from time to time, even though the lab doesn't force them to.
+- The routers don't support hairpinning: a host can't reach another one behind the same router through its external address. RFC 4787 asks for it, but not every real router complies. Before two nodes behind one carrier-grade NAT can be measured, the lab needs it as an option.
 - Only IPv4 is simulated. IPv6 networks usually filter without translating.
-- Three independent checks have to agree on every kind of NAT: plain packets compared with the definitions, `natprobe`, and the checker of the [Pion](https://github.com/pion/stun) project.
+- Three checks have to agree on every kind of NAT: plain packets compared with the definitions, `natprobe`, and the checker of the [Pion](https://github.com/pion/stun) project. The last two share a method, RFC 5780, but no code. Only the first covers everything: the others don't test an answer from the same port at a different address, and Pion's can't tell a public address from full cone.

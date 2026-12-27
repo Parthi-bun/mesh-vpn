@@ -54,7 +54,7 @@ lab/vm.sh run env MESHVPN_SOAK=24h go test -tags lab -count=1 -v -run TestSoak -
 The lab also simulates the ways in which a node can be connected to the internet: with a public address, behind five kinds of NAT, or on a network that blocks UDP. [lab/README.md](lab/README.md) shows how that works, and [docs/nat-matrix.md](docs/nat-matrix.md) predicts which pairs will be able to connect directly. To run only these tests:
 
 ```bash
-lab/vm.sh run go test -tags lab -count=1 -v -run 'NAT|UDPBlocked|Mapping|SameNetwork|Impair' ./lab
+lab/vm.sh run go test -tags lab -count=1 -v -run 'NAT|CarrierGrade|UDPBlocked|External|FirstPackets|Mapping|SameNetwork|Impair' ./lab
 ```
 
 Fuzz tests cover everything that parses untrusted input. This runs all of them at once:
@@ -102,7 +102,7 @@ The other side can run `meshd` or any other WireGuard implementation.
 go run ./cmd/natprobe SERVER:3478
 ```
 
-It reports how the NAT assigns ports, whose packets it accepts, and which private routers are on the way. Finding the routers needs Linux, and without them a carrier-grade NAT is reported as port-restricted.
+It reports how the NAT assigns ports, whose packets it accepts, and which private routers are on the way. The result is as good as the connection during those few seconds: an outage in the middle can look like a filter. Finding the routers needs Linux, and without them a carrier-grade NAT is reported as port-restricted.
 
 ### Limits
 

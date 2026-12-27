@@ -80,6 +80,10 @@ func TestNATProbe(t *testing.T) {
 						t.Errorf("no %q in the output:\n%s", want, output)
 					}
 				}
+				// Other problems are inconclusive as well, so make sure that it was silence.
+				if access == netlab.UDPBlocked && strings.Count(output, "Timed out waiting for response") != 2 {
+					t.Errorf("both tests should time out:\n%s", output)
+				}
 			})
 		})
 	}

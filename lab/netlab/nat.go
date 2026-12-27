@@ -65,7 +65,11 @@ func (n *Network) Router(t *testing.T, nat NAT) *Router {
 	if nat.Mapping == AddressDependent {
 		t.Fatal("address-dependent mapping is not supported")
 	}
-	timeout := int(cmp.Or(nat.Timeout, 30*time.Second).Seconds())
+	timeout := cmp.Or(nat.Timeout, 30*time.Second)
+	if timeout < time.Second || timeout%time.Second != 0 {
+		t.Fatalf("the kernel can't time out a mapping after %s, only after whole seconds", timeout)
+	}
+	seconds := int(timeout.Seconds())
 	prefix := cmp.Or(nat.LAN, netip.MustParsePrefix("192.168.1.0/24"))
 
 	router := &Router{Host: n.Host(t)}
@@ -76,7 +80,7 @@ func (n *Network) Router(t *testing.T, nat NAT) *Router {
 	var rules bytes.Buffer
 	if err := natTemplate.Execute(&rules, map[string]any{
 		"External":      router.IP,
-		"Timeout":       timeout,
+		"Timeout":       seconds,
 		"OnlyHTTPS":     nat.OnlyHTTPS,
 		"OnePort":       nat.Mapping == EndpointIndependent,
 		"AcceptAnyone":  nat.Filtering == EndpointIndependent,
@@ -93,8 +97,8 @@ func (n *Network) Router(t *testing.T, nat NAT) *Router {
 	// and another for the rest. These settings exist once the rules above are loaded.
 	for _, setting := range []string{
 		"net.ipv4.ip_forward=1",
-		fmt.Sprintf("net.netfilter.nf_conntrack_udp_timeout=%d", timeout),
-		fmt.Sprintf("net.netfilter.nf_conntrack_udp_timeout_stream=%d", timeout),
+		fmt.Sprintf("net.netfilter.nf_conntrack_udp_timeout=%d", seconds),
+		fmt.Sprintf("net.netfilter.nf_conntrack_udp_timeout_stream=%d", seconds),
 	} {
 		router.Run(t, "sysctl", "-qw", setting)
 	}

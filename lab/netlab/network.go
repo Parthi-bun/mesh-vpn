@@ -69,7 +69,7 @@ func (h *Host) AddIP(t *testing.T) netip.Addr {
 func (n *Network) next(t *testing.T) netip.Addr {
 	t.Helper()
 	n.last = n.last.Next()
-	if !n.prefix.Contains(n.last) {
+	if !n.prefix.Contains(n.last.Next()) { // The very last address is for broadcasts.
 		t.Fatalf("no addresses left in %s", n.prefix)
 	}
 	return n.last

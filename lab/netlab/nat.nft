@@ -30,27 +30,53 @@ table ip nat {
 		size 65535
 	}
 
-	# Outgoing packets, step 1: replace the source.
+{{- if .OnePort}}
+
+	# Internal endpoints that are being given an external port.
+	set choosing {
+		type ipv4_addr . inet_service
+		flags dynamic,timeout
+		timeout {{.Timeout}}s
+		size 65535
+	}
+{{- end}}
+
+	# Give the first packet of each outgoing flow a new source. The kernel then does the
+	# same for the rest of the flow.
 	chain translate {
 		type nat hook postrouting priority srcnat
 {{- if .OnePort}}
 		oifname "wan" meta l4proto udp snat to {{.External}} : ip saddr . udp sport map @ports
+
+		# There is no port yet. If several packets get here at the same moment, on
+		# different cores, only one may choose. The others are lost, and find the port in
+		# the map when they are sent again.
+		oifname "wan" meta l4proto udp update @choosing { ip saddr . udp sport limit rate over 10/second burst 1 packets } drop
 {{- end}}
 		oifname "wan" masquerade fully-random
 	}
 
-	# Outgoing packets, step 2: remember the result, or keep it from expiring. The
-	# internal endpoint is no longer in the packet, but the kernel's record of the flow
-	# has it: as the source of the flow, or of its replies if the flow began outside.
+	# Remember who has which port, and keep that from expiring as long as packets flow in
+	# either direction. The packet itself shows only one side of the translation, but the
+	# kernel's record of the flow has both: "original" is how the first packet arrived
+	# here, and "reply" is what an answer to it looks like.
 	chain remember {
 		type filter hook postrouting priority srcnat + 10
-		oifname != "wan" accept
 		meta l4proto != udp accept
-		ct direction original update @ports { ct original ip saddr . ct original proto-src : udp sport }
-		ct direction original update @hosts { udp sport : ct original ip saddr . ct original proto-src }
-		ct direction reply update @ports { ct reply ip saddr . ct reply proto-src : udp sport }
-		ct direction reply update @hosts { udp sport : ct reply ip saddr . ct reply proto-src }
-		update @contacted { udp sport . ip daddr }
+
+		# The kernel may pick a port that another host already has, if the two are talking
+		# to different destinations.
+		ct status snat ct original ip saddr . ct original proto-src != @ports ct reply proto-dst @hosts drop
+
+		# Flows that began inside.
+		ct status snat update @ports { ct original ip saddr . ct original proto-src : ct reply proto-dst }
+		ct status snat update @hosts { ct reply proto-dst : ct original ip saddr . ct original proto-src }
+		ct status snat update @contacted { ct reply proto-dst . ct original ip daddr }
+
+		# Flows that began outside.
+		ct status dnat update @ports { ct reply ip saddr . ct reply proto-src : ct original proto-dst }
+		ct status dnat update @hosts { ct original proto-dst : ct reply ip saddr . ct reply proto-src }
+		ct status dnat update @contacted { ct original proto-dst . ct original ip saddr }
 	}
 
 	# Incoming packets. The kernel already lets answers through, from exactly the address
@@ -71,6 +97,9 @@ table ip nat {
 {{- else}}
 		iifname "lan" oifname "wan" accept
 {{- end}}
+		# Hosts on one network don't need the router, but if the kernel module br_netfilter
+		# is loaded, as Docker does, their packets pass through here anyway.
+		iifname "lan" oifname "lan" accept
 		iifname "wan" ct state established,related accept
 		iifname "wan" ct status dnat accept
 	}

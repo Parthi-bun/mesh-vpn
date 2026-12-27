@@ -39,15 +39,20 @@ func (n *Network) Join(t *testing.T, access Access) *Host {
 	case Public:
 		return n.Host(t)
 	case CarrierGrade:
-		// The provider's NAT, with a home router behind it. The addresses in between are
-		// reserved for this purpose by RFC 6598.
-		carrier := nats[PortRestricted]
-		carrier.LAN = netip.MustParsePrefix("100.64.0.0/24")
-		return n.Router(t, carrier).LAN.Router(t, nats[PortRestricted]).LAN.Host(t)
+		return n.Carrier(t).LAN.Join(t, PortRestricted)
 	}
 	nat, ok := nats[access]
 	if !ok {
 		t.Fatalf("unknown kind of access %q", access)
 	}
 	return n.Router(t, nat).LAN.Host(t)
+}
+
+// Carrier attaches a provider's NAT to the network. Its customers join the LAN, with a home
+// router each. The addresses in between are reserved for this purpose by RFC 6598.
+func (n *Network) Carrier(t *testing.T) *Router {
+	t.Helper()
+	nat := nats[PortRestricted]
+	nat.LAN = netip.MustParsePrefix("100.64.0.0/24")
+	return n.Router(t, nat)
 }

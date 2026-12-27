@@ -9,15 +9,19 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
 	"meshvpn/lab/netlab"
 )
 
-// natBehaviours is what each kind of access should do, in the terms of RFC 4787. Blocked
-// UDP has no behaviour to describe.
-var natBehaviours = map[netlab.Access]struct{ mapping, filtering netlab.Behaviour }{
+// behaviour describes a NAT in the terms of RFC 4787.
+type behaviour struct{ mapping, filtering netlab.Behaviour }
+
+// natBehaviours is what each kind of access should do. Blocked UDP has no behaviour to
+// describe.
+var natBehaviours = map[netlab.Access]behaviour{
 	netlab.Public:            {netlab.EndpointIndependent, netlab.EndpointIndependent},
 	netlab.FullCone:          {netlab.EndpointIndependent, netlab.EndpointIndependent},
 	netlab.AddressRestricted: {netlab.EndpointIndependent, netlab.AddressDependent},
@@ -80,9 +84,41 @@ func (s socket) seenBy(t *testing.T, public socket) netip.AddrPort {
 	return from
 }
 
-// remote is a public host with two addresses and two ports on each.
+// retry is like seenBy for packets that the router may drop.
+func (s socket) retry(t *testing.T, public socket) netip.AddrPort {
+	t.Helper()
+	message := "from " + s.addr.String()
+	for range 20 {
+		s.send(t, public.addr, message)
+		for {
+			got, from, ok := public.receive(t, 150*time.Millisecond)
+			if !ok {
+				break
+			}
+			if got == message {
+				return from
+			}
+		}
+	}
+	t.Fatalf("%s never reached %s", s.addr, public.addr)
+	return netip.AddrPort{}
+}
+
+// remote is a public host with two addresses and two ports on each. The names of the other
+// three sockets say how they differ from the one that is contacted first.
 type remote struct {
 	contacted, otherPort, otherAddress, otherBoth socket
+}
+
+func (r remote) others() map[string]socket {
+	return map[string]socket{"other port": r.otherPort, "other address": r.otherAddress, "other both": r.otherBoth}
+}
+
+// alike lists the sockets that a NAT treats like the one contacted first.
+var alike = map[netlab.Behaviour][]string{
+	netlab.EndpointIndependent:     {"other address", "other both", "other port"},
+	netlab.AddressDependent:        {"other port"},
+	netlab.AddressAndPortDependent: {},
 }
 
 func newRemote(t *testing.T, internet *netlab.Network) remote {
@@ -107,61 +143,102 @@ func TestNATBehaviour(t *testing.T) {
 			internet := netlab.NewInternet(t)
 			remote := newRemote(t, internet)
 			host := internet.Join(t, access)
-
-			t.Run("mapping", func(t *testing.T) {
-				inside := anyPort(t, host)
-				first := inside.seenBy(t, remote.contacted)
-				if hidden := first.Addr() != host.IP; hidden != (access != netlab.Public) {
-					t.Errorf("%s is seen as %s", inside.addr, first)
-				}
-				samePort := inside.seenBy(t, remote.otherPort) == first
-				sameAddress := inside.seenBy(t, remote.otherAddress) == first
-				if got := behaviour(samePort, sameAddress); got != want.mapping {
-					t.Errorf("mapping behaviour is %s, want %s", got, want.mapping)
-				}
-			})
-
-			t.Run("filtering", func(t *testing.T) {
-				inside := anyPort(t, host)
-				external := inside.seenBy(t, remote.contacted)
-				remote.otherBoth.send(t, external, "other address")
-				remote.otherPort.send(t, external, "other port")
-				// Packets stay in order, so whatever is missing once this one arrives has
-				// been dropped.
-				remote.contacted.send(t, external, "last")
-				var got []string
-				for !slices.Contains(got, "last") {
-					message, _, ok := inside.receive(t, 5*time.Second)
-					if !ok {
-						t.Fatalf("no answer from the contacted endpoint, only %q", got)
-					}
-					got = append(got, message)
-				}
-				if got := behaviour(slices.Contains(got, "other port"), slices.Contains(got, "other address")); got != want.filtering {
-					t.Errorf("filtering behaviour is %s, want %s", got, want.filtering)
-				}
-
-				// Hole punching depends on this: a packet that arrived too early must not
-				// have changed how the NAT treats the answer.
-				unchanged := inside.seenBy(t, remote.otherBoth) == external
-				if want := want.mapping == netlab.EndpointIndependent; unchanged != want {
-					t.Errorf("answering an unsolicited packet uses the same external port: %t, want %t", unchanged, want)
-				}
-			})
+			testBehaviour(t, host, remote, want)
+			if hidden := anyPort(t, host).seenBy(t, remote.contacted).Addr() != host.IP; hidden != (access != netlab.Public) {
+				t.Errorf("the address is hidden: %t", hidden)
+			}
 		})
 	}
 }
 
-// behaviour names what a NAT does, given whether it treats another port of the same
-// address, and another address, like the endpoint contacted first.
-func behaviour(samePort, sameAddress bool) netlab.Behaviour {
-	switch {
-	case samePort && sameAddress:
-		return netlab.EndpointIndependent
-	case samePort:
-		return netlab.AddressDependent
-	default:
-		return netlab.AddressAndPortDependent
+// TestCarrierGradeLayers checks each router of a carrier-grade NAT on its own. From the
+// outside, one that lets too much through is hidden by the other.
+func TestCarrierGradeLayers(t *testing.T) {
+	t.Parallel()
+	internet := netlab.NewInternet(t)
+	provider := internet.Carrier(t).LAN
+	for name, test := range map[string]struct {
+		host   *netlab.Host
+		remote remote
+	}{
+		"provider":    {provider.Host(t), newRemote(t, internet)},
+		"home router": {provider.Join(t, netlab.PortRestricted), newRemote(t, provider)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testBehaviour(t, test.host, test.remote, natBehaviours[netlab.PortRestricted])
+		})
+	}
+}
+
+func testBehaviour(t *testing.T, host *netlab.Host, remote remote, want behaviour) {
+	t.Helper()
+	// Both sockets stay open to the end. Otherwise the second could get the port of the
+	// first, and with it what the NAT remembers about it.
+	mapped, filtered := anyPort(t, host), anyPort(t, host)
+	t.Run("mapping", func(t *testing.T) { testMapping(t, mapped, remote, want.mapping) })
+	t.Run("filtering", func(t *testing.T) { testFiltering(t, filtered, remote, want) })
+}
+
+func testMapping(t *testing.T, inside socket, remote remote, want netlab.Behaviour) {
+	first := inside.seenBy(t, remote.contacted)
+	same := []string{}
+	external := map[netip.AddrPort]bool{first: true}
+	for name, other := range remote.others() {
+		seen := inside.seenBy(t, other)
+		external[seen] = true
+		if seen == first {
+			same = append(same, name)
+		}
+	}
+	slices.Sort(same)
+	if want := alike[want]; !slices.Equal(same, want) {
+		t.Errorf("the external port is the same for %q, want %q", same, want)
+	}
+	if want == netlab.AddressAndPortDependent && len(external) != 4 {
+		t.Errorf("four destinations see only %d different ports", len(external))
+	}
+	if again := inside.seenBy(t, remote.contacted); again != first {
+		t.Errorf("the port for one destination changed from %s to %s", first, again)
+	}
+}
+
+func testFiltering(t *testing.T, inside socket, remote remote, want behaviour) {
+	external := inside.seenBy(t, remote.contacted)
+	for name, other := range remote.others() {
+		other.send(t, external, name)
+	}
+	// Once this one arrives, whatever is still missing has been dropped, or is at most a
+	// moment behind.
+	remote.contacted.send(t, external, "last")
+	got := []string{}
+	answered, timeout := false, 5*time.Second
+	for {
+		message, _, ok := inside.receive(t, timeout)
+		if !ok {
+			break
+		}
+		if message == "last" {
+			answered, timeout = true, 100*time.Millisecond
+			continue
+		}
+		got = append(got, message)
+	}
+	if !answered {
+		t.Fatalf("no answer from the contacted endpoint, only %q", got)
+	}
+	slices.Sort(got)
+	if want := alike[want.filtering]; !slices.Equal(got, want) {
+		t.Errorf("packets arrive from %q, want %q", got, want)
+	}
+
+	// Hole punching depends on this: a packet that arrived too early must not have changed
+	// how the NAT treats the answer.
+	for name, other := range remote.others() {
+		unchanged := inside.seenBy(t, other) == external
+		if want := want.mapping == netlab.EndpointIndependent; unchanged != want {
+			t.Errorf("answering %q uses the same external port: %t, want %t", name, unchanged, want)
+		}
 	}
 }
 
@@ -229,42 +306,123 @@ func TestNATKeepsHostsApart(t *testing.T) {
 	}
 }
 
-// TestMappingTimeout shows that a mapping lasts as long as packets leave through it, and
-// that a new one takes its place afterwards.
+// TestExternalPortsAreUnique crowds many hosts' worth of sockets into few ports. For an
+// internal port from 600 to 1023, the kernel picks an external one in the same range, so
+// some of its picks are certain to belong to another socket already.
+func TestExternalPortsAreUnique(t *testing.T) {
+	t.Parallel()
+	internet := netlab.NewInternet(t)
+	remote := newRemote(t, internet)
+	router := internet.Router(t, netlab.NAT{})
+	owner := map[netip.AddrPort]netip.AddrPort{}
+	for _, public := range []socket{remote.contacted, remote.otherAddress} {
+		host := router.LAN.Host(t)
+		for port := range uint16(75) {
+			inside := listen(t, host, netip.AddrPortFrom(host.IP, 600+port))
+			external := inside.retry(t, public)
+			if other, taken := owner[external]; taken {
+				t.Fatalf("%s and %s share %s", inside.addr, other, external)
+			}
+			owner[external] = inside.addr
+		}
+	}
+}
+
+// TestFirstPacketsAtOnce sends to four destinations from one new socket at the same
+// moment. Some of the packets may be lost, but all that arrive must agree on the port.
+func TestFirstPacketsAtOnce(t *testing.T) {
+	t.Parallel()
+	internet := netlab.NewInternet(t)
+	remote := newRemote(t, internet)
+	host := internet.Router(t, netlab.NAT{}).LAN.Host(t)
+	destinations := []socket{remote.contacted, remote.otherPort, remote.otherAddress, remote.otherBoth}
+	for range 200 {
+		inside := anyPort(t, host)
+		start := make(chan struct{})
+		var group sync.WaitGroup
+		for _, public := range destinations {
+			// Go sends one packet at a time from each connection, so every goroutine needs
+			// its own connection to the same socket.
+			file, err := inside.File()
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := net.FilePacketConn(file)
+			file.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			group.Go(func() {
+				defer conn.Close()
+				<-start
+				conn.WriteTo([]byte("first"), net.UDPAddrFromAddrPort(public.addr))
+			})
+		}
+		close(start)
+		group.Wait()
+		external := inside.retry(t, remote.contacted)
+		for _, public := range destinations {
+			if seen := inside.retry(t, public); seen != external {
+				t.Fatalf("%s is seen as both %s and %s", inside.addr, external, seen)
+			}
+		}
+	}
+}
+
+// TestMappingTimeout shows that packets in either direction keep a mapping alive, and that
+// a new one takes its place after a time without any.
 func TestMappingTimeout(t *testing.T) {
 	t.Parallel()
 	const timeout = 2 * time.Second
-	internet := netlab.NewInternet(t)
-	remote := newRemote(t, internet)
-	inside := anyPort(t, internet.Router(t, netlab.NAT{Timeout: timeout}).LAN.Host(t))
-	external := inside.seenBy(t, remote.contacted)
+	for name, use := range map[string]func(t *testing.T, inside, outside socket, external netip.AddrPort){
+		"outgoing": func(t *testing.T, inside, outside socket, external netip.AddrPort) {
+			if got := inside.seenBy(t, outside); got != external {
+				t.Fatalf("the mapping changed from %s to %s while in use", external, got)
+			}
+		},
+		"incoming": func(t *testing.T, inside, outside socket, external netip.AddrPort) {
+			outside.send(t, external, "still here")
+			if _, _, ok := inside.receive(t, 5*time.Second); !ok {
+				t.Fatal("the mapping expired while in use")
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			internet := netlab.NewInternet(t)
+			remote := newRemote(t, internet)
+			inside := anyPort(t, internet.Router(t, netlab.NAT{Timeout: timeout}).LAN.Host(t))
+			external := inside.seenBy(t, remote.contacted)
 
-	// Only answers to a flow that began outside keep the mapping alive here, which is the
-	// harder case for the router to recognise.
-	remote.otherBoth.send(t, external, "hello")
-	if _, _, ok := inside.receive(t, 5*time.Second); !ok {
-		t.Fatal("the new mapping doesn't work")
-	}
-	for start := time.Now(); time.Since(start) < 2*timeout; time.Sleep(timeout / 4) {
-		if got := inside.seenBy(t, remote.otherBoth); got != external {
-			t.Fatalf("the mapping changed from %s to %s while in use", external, got)
-		}
-	}
-	remote.otherPort.send(t, external, "in time")
-	if _, _, ok := inside.receive(t, 5*time.Second); !ok {
-		t.Error("the mapping stopped accepting packets while in use")
-	}
-	if got := inside.seenBy(t, remote.otherAddress); got != external {
-		t.Errorf("a new flow is seen as %s while the mapping to %s is in use", got, external)
-	}
+			// Only a flow that began outside keeps the mapping alive here, which is the
+			// harder case for the router to recognise.
+			remote.otherBoth.send(t, external, "hello")
+			if _, _, ok := inside.receive(t, 5*time.Second); !ok {
+				t.Fatal("the new mapping doesn't work")
+			}
+			for start := time.Now(); time.Since(start) < 2*timeout; time.Sleep(timeout / 4) {
+				use(t, inside, remote.otherBoth, external)
+			}
+			remote.otherPort.send(t, external, "in time")
+			if _, _, ok := inside.receive(t, 5*time.Second); !ok {
+				t.Error("the mapping stopped accepting packets while in use")
+			}
+			if got := inside.seenBy(t, remote.otherAddress); got != external {
+				t.Errorf("a new flow is seen as %s while the mapping to %s is in use", got, external)
+			}
 
-	time.Sleep(timeout + time.Second)
-	remote.otherPort.send(t, external, "too late")
-	if message, _, ok := inside.receive(t, 200*time.Millisecond); ok {
-		t.Errorf("received %q through an expired mapping", message)
-	}
-	if got := inside.seenBy(t, remote.contacted); got == external {
-		t.Errorf("still seen as %s after the mapping expired", got)
+			time.Sleep(timeout + time.Second)
+			// The first sender would profit from the kernel's record of the flow, the
+			// second only from the maps.
+			remote.otherBoth.send(t, external, "too late")
+			remote.otherPort.send(t, external, "too late")
+			if message, _, ok := inside.receive(t, 200*time.Millisecond); ok {
+				t.Errorf("received %q through an expired mapping", message)
+			}
+			if got := inside.seenBy(t, remote.contacted); got == external {
+				t.Errorf("still seen as %s after the mapping expired", got)
+			}
+		})
 	}
 }
 
