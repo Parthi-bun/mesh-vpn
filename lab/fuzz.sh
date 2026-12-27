@@ -30,7 +30,7 @@ for target in "${targets[@]}"; do
 	package=${target%%:*} name=${target##*:}
 	go test "./internal/$package" -run '^$' -fuzz "^$name\$" -fuzztime "$1" \
 		-fuzzminimizetime 1s -parallel 1 -timeout 0 |
-		sed "s/^/$package: /" &
+		awk -v package="$package" '{ print package ": " $0; fflush() }' &
 	pids+=($!)
 done
 
