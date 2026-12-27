@@ -6,6 +6,9 @@
 #
 # Inputs that cause a failure are saved under testdata/fuzz in the package, where
 # "go test" picks them up from then on.
+#
+# Go shrinks every input that reaches new code, for up to a minute each, and tries
+# nothing new meanwhile. The limit of one second keeps the targets busy.
 set -euo pipefail
 
 if [ $# -ne 1 ]; then
@@ -25,7 +28,8 @@ readonly targets=(
 pids=()
 for target in "${targets[@]}"; do
 	package=${target%%:*} name=${target##*:}
-	go test "./internal/$package" -run '^$' -fuzz "^$name\$" -fuzztime "$1" -parallel 1 -timeout 0 |
+	go test "./internal/$package" -run '^$' -fuzz "^$name\$" -fuzztime "$1" \
+		-fuzzminimizetime 1s -parallel 1 -timeout 0 |
 		sed "s/^/$package: /" &
 	pids+=($!)
 done
