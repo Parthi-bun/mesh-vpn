@@ -13,7 +13,8 @@ import (
 	"meshvpn/internal/stun"
 )
 
-// UDP loses packets, so silence means something only after several attempts.
+// UDP loses packets, so silence means something only after several attempts. If the
+// connection itself fails for all of them, about two seconds, the result can be wrong.
 const (
 	retryInterval = 300 * time.Millisecond
 	attempts      = 7
@@ -151,7 +152,7 @@ func ask(ctx context.Context, conn *net.UDPConn, to, from netip.AddrPort) (*stun
 		if err != nil {
 			return nil, errors.Join(ctx.Err(), err)
 		}
-		response, err := readResponse(conn, from, request.ID)
+		response, err := readResponse(conn, to, from, request.ID)
 		if err == nil {
 			return response, nil
 		}
@@ -162,22 +163,24 @@ func ask(ctx context.Context, conn *net.UDPConn, to, from netip.AddrPort) (*stun
 	return nil, fmt.Errorf("%w from %s", errSilent, from)
 }
 
-// readResponse waits for the answer to one attempt and ignores everything else.
-func readResponse(conn *net.UDPConn, from netip.AddrPort, id stun.TransactionID) (*stun.Response, error) {
+// readResponse waits for the answer to one attempt and ignores everything else. A refusal
+// counts as an answer. It comes from the socket that was asked, even if another should have
+// replied, and mistaking it for silence would make up a filter that isn't there.
+func readResponse(conn *net.UDPConn, to, from netip.AddrPort, id stun.TransactionID) (*stun.Response, error) {
 	if err := conn.SetReadDeadline(time.Now().Add(retryInterval)); err != nil {
 		return nil, err
 	}
-	buffer := make([]byte, stun.MaxSize)
+	buffer := make([]byte, stun.MaxSize+1)
 	for {
 		n, sender, err := conn.ReadFromUDPAddrPort(buffer)
 		if err != nil {
 			return nil, err
 		}
-		if sender != from {
-			continue
-		}
 		response, err := stun.ParseResponse(buffer[:n])
-		if err == nil && response.ID == id {
+		if refusal, ok := errors.AsType[*stun.ErrorResponse](err); ok && sender == to && refusal.ID == id {
+			return nil, refusal
+		}
+		if err == nil && sender == from && response.ID == id {
 			return response, nil
 		}
 	}

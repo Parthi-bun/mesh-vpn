@@ -11,8 +11,9 @@ import (
 // Server answers Binding requests on one socket or on all four combinations
 // of two addresses and two ports. Use Listen to bind them before serving.
 //
-// It drops requests that it doesn't understand. RFC 8489 asks for an error
-// response to some of them, but the clients here never send any.
+// It drops requests that it doesn't understand, and a server with one socket also
+// drops those for an answer from another. The RFCs ask for an error response to
+// some of them, but the clients here never send any.
 type Server struct {
 	sockets []*net.UDPConn
 }
@@ -88,7 +89,7 @@ func (s *Server) Serve(ctx context.Context) error {
 }
 
 func (s *Server) serve(i int) error {
-	var buf [MaxSize]byte
+	var buf [MaxSize + 1]byte
 	var other netip.AddrPort
 	if len(s.sockets) > 1 {
 		other = localAddr(s.sockets[i^both])

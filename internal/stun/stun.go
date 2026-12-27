@@ -1,4 +1,4 @@
-// Package stun implements unauthenticated Binding requests and success
+// Package stun implements unauthenticated Binding requests and their
 // responses (RFC 8489) with the behaviour discovery attributes of RFC 5780.
 package stun
 
@@ -10,18 +10,20 @@ import (
 )
 
 const (
-	// MaxSize is more than any message here needs. A longer datagram is cut off when it
-	// is read, and then fails to parse because its length is wrong.
+	// MaxSize is more than any message here needs. A read cuts longer datagrams off, so a
+	// buffer needs room for one more byte to tell them apart.
 	MaxSize = 1500
 
 	headerSize     = 20
 	magicCookie    = 0x2112a442
 	bindingRequest = 0x0001
 	bindingSuccess = 0x0101
+	bindingError   = 0x0111
 
 	mappedAddress    = 0x0001
 	changeRequest    = 0x0003
 	messageIntegrity = 0x0008
+	errorCode        = 0x0009
 	xorMappedAddress = 0x0020
 	optional         = 0x8000
 	responseOrigin   = 0x802b
@@ -36,6 +38,16 @@ const (
 
 // ErrMalformed reports a datagram that isn't a supported Binding message.
 var ErrMalformed = errors.New("malformed STUN message")
+
+// ErrorResponse is a server's refusal to answer a request.
+type ErrorResponse struct {
+	ID   TransactionID
+	Code int // See RFC 8489, section 14.8.
+}
+
+func (e *ErrorResponse) Error() string {
+	return fmt.Sprintf("the STUN server refused with error %d", e.Code)
+}
 
 // TransactionID ties a response to a request, including its retransmissions.
 type TransactionID [12]byte
@@ -86,6 +98,7 @@ func (m Response) Marshal() []byte {
 		return nil
 	}
 	b := header(bindingSuccess, m.ID)
+	b = appendAddress(b, mappedAddress, m.Mapped) // For clients that predate the XOR version.
 	b = appendAddress(b, xorMappedAddress, m.Mapped)
 	if m.Origin.IsValid() {
 		b = appendAddress(b, responseOrigin, m.Origin)
@@ -146,10 +159,18 @@ func ParseRequest(datagram []byte) (*Request, error) {
 	return &m, nil
 }
 
-// ParseResponse decodes a Binding success response without authenticating it.
+// ParseResponse decodes a Binding response without authenticating it. If the server
+// refused the request, the error is an *ErrorResponse.
 func ParseResponse(datagram []byte) (*Response, error) {
+	if len(datagram) >= 2 && binary.BigEndian.Uint16(datagram) == bindingError {
+		return nil, parseError(datagram)
+	}
 	var m Response
+	signed := false
 	err := parse(datagram, bindingSuccess, &m.ID, func(kind uint16, value []byte) error {
+		if signed {
+			return nil // Whoever added this did so after the server signed the message.
+		}
 		var dst *netip.AddrPort
 		switch kind {
 		case xorMappedAddress:
@@ -169,6 +190,7 @@ func ParseResponse(datagram []byte) (*Response, error) {
 			if len(value) != 20 {
 				return fmt.Errorf("%w: bad MESSAGE-INTEGRITY length", ErrMalformed)
 			}
+			signed = true
 			return nil
 		default:
 			return unknown(kind)
@@ -189,6 +211,30 @@ func ParseResponse(datagram []byte) (*Response, error) {
 		return nil, fmt.Errorf("%w: missing XOR-MAPPED-ADDRESS", ErrMalformed)
 	}
 	return &m, nil
+}
+
+// parseError decodes a Binding error response. It ignores attributes that only matter to
+// clients that can log in.
+func parseError(datagram []byte) error {
+	var m ErrorResponse
+	err := parse(datagram, bindingError, &m.ID, func(kind uint16, value []byte) error {
+		if kind != errorCode || m.Code != 0 {
+			return nil
+		}
+		// Two reserved bytes, the hundreds, and the rest. A text for humans follows.
+		if len(value) < 4 || value[2] < 3 || value[2] > 6 || value[3] > 99 {
+			return fmt.Errorf("%w: bad ERROR-CODE", ErrMalformed)
+		}
+		m.Code = int(value[2])*100 + int(value[3])
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if m.Code == 0 {
+		return fmt.Errorf("%w: missing ERROR-CODE", ErrMalformed)
+	}
+	return &m
 }
 
 func parseAddress(value []byte, xor bool, mask []byte) (netip.AddrPort, error) {
@@ -221,7 +267,7 @@ func parse(b []byte, want uint16, id *TransactionID, attribute func(uint16, []by
 		return fmt.Errorf("%w: bad header", ErrMalformed)
 	}
 	n := int(binary.BigEndian.Uint16(b[2:]))
-	if n%4 != 0 || n != len(b)-headerSize {
+	if len(b) > MaxSize || n%4 != 0 || n != len(b)-headerSize {
 		return fmt.Errorf("%w: length %d with %d bytes after header", ErrMalformed, n, len(b)-headerSize)
 	}
 	copy(id[:], b[8:headerSize])

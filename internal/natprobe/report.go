@@ -7,11 +7,11 @@ import (
 	"slices"
 )
 
-// Report describes a machine's access to the internet. If UDP is blocked, only Local and
-// TCP443 are known.
+// Report describes a machine's access to the internet, as far as one server can tell. If
+// UDP is blocked, only Local and TCP443 are known.
 type Report struct {
-	UDP    bool `json:"udp"`
-	TCP443 bool `json:"tcp443,omitempty"` // Tested only if UDP is blocked.
+	UDP    bool `json:"udp"`              // Whether the server answers over UDP.
+	TCP443 bool `json:"tcp443,omitempty"` // Whether it accepts TCP. Tested only if UDP is blocked.
 	// Local is the address that this machine sends from, and External the one that the
 	// server sees.
 	Local    netip.AddrPort `json:"local"`

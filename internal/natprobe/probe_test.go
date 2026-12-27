@@ -2,6 +2,7 @@ package natprobe
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"net/netip"
@@ -121,6 +122,29 @@ func TestAskRetries(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestRefusal has the server turn down a request for an answer from another socket. Taken
+// for silence, that would look like a filter.
+func TestRefusal(t *testing.T) {
+	client, server := loopback(t), loopback(t)
+	dest := server.LocalAddr().(*net.UDPAddr).AddrPort()
+	done := make(chan error, 1)
+	go func() {
+		_, err := ask(t.Context(), client, dest, netip.AddrPortFrom(dest.Addr(), 1))
+		done <- err
+	}()
+	request, from := readRequest(t, server)
+	refusal := binary.BigEndian.AppendUint32(nil, 0x0111_0008) // An error, with 8 bytes after the header.
+	refusal = binary.BigEndian.AppendUint32(refusal, 0x2112a442)
+	refusal = append(refusal, request.ID[:]...)
+	refusal = append(refusal, 0, 9, 0, 4, 0, 0, 4, 20)
+	if _, err := server.WriteToUDPAddrPort(refusal, from); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "420") {
+		t.Errorf("ask() error = %v, want error 420", err)
 	}
 }
 

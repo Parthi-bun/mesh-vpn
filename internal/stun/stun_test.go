@@ -99,15 +99,41 @@ func TestParseRequestPadding(t *testing.T) {
 	}
 }
 
-// TestMappedAddress has a server add the older attribute, with an address that a NAT
-// has rewritten.
+// TestMappedAddress checks the older form of the address: it has to be sent, and is ignored
+// on arrival, because a NAT may have rewritten it.
 func TestMappedAddress(t *testing.T) {
 	want := Response{Mapped: netip.MustParseAddrPort("192.0.2.1:80")}
-	b := withAttributes(want.Marshal(), 0, 1, 0, 8, 0, 1, 0, 80, 10, 0, 0, 1)
+	b := want.Marshal()
+	attribute := []byte{0, 1, 0, 8, 0, 1, 0, 80, 192, 0, 2, 1}
+	if !bytes.HasPrefix(b[headerSize:], attribute) {
+		t.Fatalf("no MAPPED-ADDRESS in % x", b)
+	}
+	copy(b[headerSize+8:], []byte{10, 0, 0, 1})
 	if got, err := ParseResponse(b); err != nil || *got != want {
 		t.Errorf("ParseResponse() = %+v, %v, want %+v", got, err, want)
 	}
 }
+
+func TestIgnoreAfterIntegrity(t *testing.T) {
+	want := Response{Mapped: netip.MustParseAddrPort("192.0.2.1:80")}
+	b := withAttributes(want.Marshal(), append([]byte{0, 8, 0, 20}, make([]byte, 20)...)...)
+	b = withAttributes(b, 0x80, 0x2c, 0, 8, 0, 1, 0, 80, 10, 0, 0, 1)
+	if got, err := ParseResponse(b); err != nil || *got != want {
+		t.Errorf("ParseResponse() = %+v, %v, want %+v", got, err, want)
+	}
+}
+
+func TestErrorResponse(t *testing.T) {
+	id := TransactionID{1, 2, 3}
+	// 401, its text, and a REALM that a client would need to log in.
+	b := withAttributes(header(bindingError, id), 0, 9, 0, 6, 0, 0, 4, 1, 'N', 'o', 0, 0, 0, 0x14, 0, 1, 'r', 0, 0, 0)
+	got, ok := errors.AsType[*ErrorResponse](second(ParseResponse(b)))
+	if want := (ErrorResponse{ID: id, Code: 401}); !ok || *got != want {
+		t.Errorf("ParseResponse() error = %+v, want %+v", got, want)
+	}
+}
+
+func second(_ *Response, err error) error { return err }
 
 func TestMalformed(t *testing.T) {
 	req := Request{}.Marshal()
@@ -124,12 +150,14 @@ func TestMalformed(t *testing.T) {
 		"truncated":      withAttributes(req, 0x80, 0, 0xff, 0xff),
 		"required":       withAttributes(req, 0x7f, 0xff, 0, 0),
 		"short change":   withAttributes(req, 0, 3, 0, 1, 0, 0, 0, 0),
+		"too long":       withAttributes(req, append([]byte{0x80, 0, 0x05, 0xd8}, make([]byte, MaxSize-headerSize)...)...),
 	} {
 		if _, err := ParseRequest(b); !errors.Is(err, ErrMalformed) {
 			t.Errorf("ParseRequest(%s) error = %v, want ErrMalformed", name, err)
 		}
 	}
 	empty := header(bindingSuccess, TransactionID{})
+	refusal := header(bindingError, TransactionID{})
 	for name, b := range map[string][]byte{
 		"wrong type":     req,
 		"missing mapped": empty,
@@ -139,6 +167,10 @@ func TestMalformed(t *testing.T) {
 		"family":         withAttributes(empty, 0, 32, 0, 8, 0, 3, 0, 0, 1, 2, 3, 4),
 		"short IPv6":     withAttributes(empty, 0, 32, 0, 8, 0, 2, 0, 0, 1, 2, 3, 4),
 		"short origin":   withAttributes(resp, 0x80, 0x2b, 0, 0),
+		"no error code":  refusal,
+		"short error":    withAttributes(refusal, 0, 9, 0, 0),
+		"error class":    withAttributes(refusal, 0, 9, 0, 4, 0, 0, 9, 0),
+		"error number":   withAttributes(refusal, 0, 9, 0, 4, 0, 0, 4, 100),
 	} {
 		if _, err := ParseResponse(b); !errors.Is(err, ErrMalformed) {
 			t.Errorf("ParseResponse(%s) error = %v, want ErrMalformed", name, err)
