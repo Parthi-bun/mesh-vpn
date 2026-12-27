@@ -198,15 +198,20 @@ func (p *peer) receivedCookieReply(reply *wire.CookieReply) {
 	p.log.Debug("received cookie reply")
 }
 
-// startHandshake asks the peer for a new session, unless a handshake message was
-// sent only a moment ago.
+// startHandshake asks the peer for a new session.
 func (p *peer) startHandshake() {
 	p.timers.handshakeAttempts = 0
 	p.sendInitiation()
 }
 
+// sendInitiation starts a handshake now or, if this node has sent a handshake message
+// only a moment ago, once enough time has passed. Until then the peer's handshake may
+// still succeed, which cancels this one.
 func (p *peer) sendInitiation() {
-	if time.Since(p.lastHandshakeSent) < rekeyTimeout {
+	if wait := rekeyTimeout - time.Since(p.lastHandshakeSent); wait > 0 {
+		if !p.timers.retryHandshake.pending() {
+			p.timers.retryHandshake.reset(wait + jitter())
+		}
 		return
 	}
 	index := p.device.indices.reserve(p)

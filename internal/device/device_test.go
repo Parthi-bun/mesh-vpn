@@ -198,6 +198,24 @@ func TestIdleTunnelIsSilent(t *testing.T) {
 	})
 }
 
+// TestOneKeepaliveAnswersEverything sends more data while a keepalive is already due.
+func TestOneKeepaliveAnswersEverything(t *testing.T) {
+	simulate(t, func(t *testing.T, network *network) {
+		alice, bob := startPair(t, network)
+		alice.send(bob, "one")
+		time.Sleep(keepaliveTimeout / 2)
+		alice.send(bob, "two")
+		expect(t, bob, "one", "two")
+		network.sent()
+
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if got := len(network.sent()); got != 1 {
+			t.Errorf("%d messages in an idle hour, want one keepalive", got)
+		}
+	})
+}
+
 func TestHandshakeRetries(t *testing.T) {
 	simulate(t, func(t *testing.T, network *network) {
 		alice, bob := startPair(t, network)
@@ -497,6 +515,66 @@ func TestResponderSendsStagedPackets(t *testing.T) {
 		alice.send(bob, "hello")
 		expect(t, bob, "hello")
 		expect(t, alice, "waiting")
+	})
+}
+
+// TestRetriesContinueAfterAnswering covers a retry that falls due just after this node
+// has answered the peer's handshake. The two may not follow each other so closely, but
+// the retry has to happen eventually, or the waiting packet would be stuck.
+func TestRetriesContinueAfterAnswering(t *testing.T) {
+	simulate(t, func(t *testing.T, network *network) {
+		alice, bob := newNode(t, "10.0.0.1", "192.0.2.1:1000"), newNode(t, "10.0.0.2", "192.0.2.2:2000")
+		alice.start(t, network, bob.asPeer())
+		bob.start(t, network, alice.asPeer())
+
+		// Nothing from alice arrives, but she does hear one initiation from bob.
+		var heard bool
+		network.setRoute(func(d datagram) int {
+			if d.source == bob.outer && !heard {
+				heard = true
+				return 1
+			}
+			return 0
+		})
+		alice.send(bob, "patience")
+		time.Sleep(4 * time.Second)
+		bob.send(alice, "lost")
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if !heard {
+			t.Fatal("bob didn't start a handshake")
+		}
+
+		// Only alice can repair the connection from here.
+		network.setRoute(func(d datagram) int {
+			if d.kind() == wire.TypeInitiation && d.source == bob.outer {
+				return 0
+			}
+			return 1
+		})
+		time.Sleep(2 * (rekeyTimeout + maxRekeyJitter))
+		expect(t, bob, "patience")
+	})
+}
+
+// TestPersistentKeepaliveOutlivesOutage checks that a tunnel comes back without any
+// traffic to wake it, long after the handshake retries have been given up.
+func TestPersistentKeepaliveOutlivesOutage(t *testing.T) {
+	simulate(t, func(t *testing.T, network *network) {
+		alice, bob := newNode(t, "10.0.0.1", "192.0.2.1:1000"), newNode(t, "10.0.0.2", "192.0.2.2:2000")
+		bobPeer, alicePeer := bob.asPeer(), alice.asPeer()
+		bobPeer.PersistentKeepalive = 25 * time.Second
+		alicePeer.Endpoint = netip.AddrPort{}
+		alice.start(t, network, bobPeer)
+		bob.start(t, network, alicePeer)
+		time.Sleep(time.Minute)
+		network.setRoute(func(datagram) int { return 0 })
+		time.Sleep(time.Hour)
+		network.setRoute(nil)
+		time.Sleep(bobPeer.PersistentKeepalive + rekeyTimeout)
+		synctest.Wait()
+		bob.send(alice, "welcome back")
+		expect(t, alice, "welcome back")
 	})
 }
 
