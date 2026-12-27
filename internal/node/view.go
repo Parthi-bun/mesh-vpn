@@ -56,7 +56,12 @@ func (v *view) update(network control.Network) (ignored []error) {
 			ignored = append(ignored, err)
 			continue
 		}
-		v.seen[member.ID] = presence{endpoint: node.Endpoint, online: node.Online}
+		endpoint := node.Endpoint
+		if !endpoint.IsValid() {
+			// The server has restarted, and that member isn't back yet.
+			endpoint = v.seen[member.ID].endpoint
+		}
+		v.seen[member.ID] = presence{endpoint, node.Online}
 	}
 	return ignored
 }

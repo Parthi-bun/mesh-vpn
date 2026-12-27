@@ -113,7 +113,7 @@ func TestOldPolicy(t *testing.T) {
 	}
 }
 
-// TestHiddenMember has the server leave out a node.
+// TestHiddenMember has the server leave out a node, and then forget where it is.
 func TestHiddenMember(t *testing.T) {
 	self, _ := member(t, "laptop", "10.90.0.1/16", 1)
 	web, _ := member(t, "web", "10.90.0.2/16", 2)
@@ -128,5 +128,13 @@ func TestHiddenMember(t *testing.T) {
 		if seen.online {
 			t.Errorf("%v still counts as online", id)
 		}
+	}
+
+	// After a restart, the server doesn't know where the members are until they return.
+	known := web.Endpoint
+	web.Endpoint, web.Online = netip.AddrPort{}, false
+	v.update(control.Network{Nodes: []control.Node{self, web}})
+	if peers := v.peers(); peers[0].Endpoint != known {
+		t.Errorf("peers = %+v, want the last known endpoint", peers)
 	}
 }
