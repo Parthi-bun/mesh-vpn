@@ -1,0 +1,47 @@
+//go:build lab
+
+package lab
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+var meshd, plaintun, wireguardGo, flood string
+
+func TestMain(m *testing.M) {
+	os.Exit(runTests(m))
+}
+
+func runTests(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "meshvpn-lab-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer os.RemoveAll(dir)
+	meshd = filepath.Join(dir, "meshd")
+	plaintun = filepath.Join(dir, "plaintun")
+	wireguardGo = filepath.Join(dir, "wireguard-go")
+	flood = filepath.Join(dir, "flood")
+
+	for _, build := range []struct {
+		dir  string
+		args []string
+	}{
+		{"..", []string{"-race", "-o", meshd, "./cmd/meshd"}},
+		{"..", []string{"-o", plaintun, "./cmd/plaintun"}},
+		{"../tools", []string{"-o", wireguardGo, "golang.zx2c4.com/wireguard"}},
+		{"..", []string{"-o", flood, "./lab/flood"}},
+	} {
+		cmd := exec.Command("go", append([]string{"build", "-C", build.dir, "-buildvcs=false", "-mod=readonly"}, build.args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n%s", cmd, err, out)
+			return 1
+		}
+	}
+	return m.Run()
+}

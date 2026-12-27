@@ -39,6 +39,18 @@ Unit tests also run directly on macOS:
 go test -race ./...
 ```
 
+The lab tests run `meshd` against the Linux kernel's WireGuard and `wireguard-go`, in both roles, over IPv4 and IPv6, with and without a preshared key. They also cover floods, roaming, wrong keys and rekeying on a lossy network:
+
+```bash
+lab/vm.sh run go test -tags lab -v ./lab
+```
+
+Add `-short` to skip the test that waits for a rekey, which takes two and a half minutes. To run a transfer for much longer:
+
+```bash
+lab/vm.sh run env MESHVPN_SOAK=24h go test -tags lab -v -run TestSoak -timeout 25h ./lab
+```
+
 ## Using it
 
 `meshd` runs a tunnel in user space. It needs Linux and root, and reads the same file format as `wg setconf`:

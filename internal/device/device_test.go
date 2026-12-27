@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -131,17 +132,48 @@ func TestRekey(t *testing.T) {
 	})
 }
 
-// TestRekeyWhileOnlyReceiving covers an initiator that has nothing to send, so that
+// TestRekeyWhileOnlyReceiving covers an initiator that sends nothing at all, so that
 // no message of its own can remind it to replace the session.
 func TestRekeyWhileOnlyReceiving(t *testing.T) {
 	simulate(t, func(t *testing.T, network *network) {
-		alice, bob := startPair(t, network)
+		alice, bob := newNode(t, "10.0.0.1", "192.0.2.1:1000"), newNode(t, "10.0.0.2", "192.0.2.2:2000")
+		alicePeer := alice.asPeer()
+		alicePeer.Endpoint = netip.AddrPort{}
+		alicePeer.PersistentKeepalive = 10 * time.Second // Keepalives need no answer.
+		alice.start(t, network, bob.asPeer())
+		bob.start(t, network, alicePeer)
 		alice.send(bob, "start")
+		time.Sleep(time.Hour)
 		expect(t, bob, "start")
-		for i := range 1000 {
-			bob.send(alice, fmt.Sprint(i))
-			expect(t, alice, fmt.Sprint(i))
+
+		initiations := 0
+		for _, d := range network.sent() {
+			if d.kind() == wire.TypeInitiation {
+				initiations++
+				if d.source != alice.outer {
+					t.Fatal("the session ended before alice replaced it")
+				}
+			}
+		}
+		if initiations < 2 {
+			t.Errorf("%d handshakes in an hour", initiations)
+		}
+	})
+}
+
+func TestBusyTunnelSendsNoKeepalives(t *testing.T) {
+	simulate(t, func(t *testing.T, network *network) {
+		alice, bob := startPair(t, network)
+		for range 100 {
+			alice.send(bob, "x")
+			synctest.Wait()
+			bob.send(alice, "x")
 			time.Sleep(time.Second)
+		}
+		for _, d := range network.sent() {
+			if d.kind() == wire.TypeTransport && len(d.data) == wire.TransportOverhead {
+				t.Fatal("a keepalive was sent although there was traffic")
+			}
 		}
 	})
 }
@@ -182,6 +214,10 @@ func TestHandshakeRetries(t *testing.T) {
 			if gap := sent[i].sent.Sub(sent[i-1].sent); gap < rekeyTimeout || gap > rekeyTimeout+maxRekeyJitter {
 				t.Errorf("retry %d came after %v", i, gap)
 			}
+		}
+
+		if got := alice.indicesInUse(); got > 1 {
+			t.Errorf("%d indices are in use after giving up, want no more than the last one", got)
 		}
 
 		// The packet has been given up on, but the tunnel hasn't.
@@ -438,6 +474,99 @@ func TestSimultaneousHandshakes(t *testing.T) {
 			expect(t, bob, fmt.Sprint(i))
 			expect(t, alice, fmt.Sprint(i))
 			time.Sleep(time.Second)
+		}
+	})
+}
+
+// TestResponderSendsStagedPackets checks that packets which wait for a node's own
+// handshake also go out if the peer's handshake succeeds first.
+func TestResponderSendsStagedPackets(t *testing.T) {
+	simulate(t, func(t *testing.T, network *network) {
+		alice, bob := newNode(t, "10.0.0.1", "192.0.2.1:1000"), newNode(t, "10.0.0.2", "192.0.2.2:2000")
+		alice.start(t, network, bob.asPeer())
+		bob.start(t, network, alice.asPeer())
+		network.setRoute(func(d datagram) int {
+			if d.kind() == wire.TypeInitiation && d.source == bob.outer {
+				return 0
+			}
+			return 1
+		})
+		bob.send(alice, "waiting")
+		expect(t, alice)
+		time.Sleep(time.Second)
+		alice.send(bob, "hello")
+		expect(t, bob, "hello")
+		expect(t, alice, "waiting")
+	})
+}
+
+// TestInitiationsFromOnePeerAreLimited sends handshakes that are all genuine, but come
+// faster than any honest peer would start them.
+func TestInitiationsFromOnePeerAreLimited(t *testing.T) {
+	simulate(t, func(t *testing.T, network *network) {
+		alice, bob := newNode(t, "10.0.0.1", "192.0.2.1:1000"), newNode(t, "10.0.0.2", "192.0.2.2:2000")
+		bob.start(t, network, alice.asPeer())
+		identity, err := noise.NewIdentity(alice.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		initiate := func(sequence int) {
+			timestamp := noise.TimestampAt(start.Add(time.Duration(sequence) * time.Second))
+			_, initiation, err := noise.Initiate(identity, bob.public, noise.PresharedKey{}, 1, timestamp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			message := initiation.Marshal()
+			cookie.NewStamper(bob.public).Stamp(message)
+			bob.conn.inject(datagram{source: alice.outer, destination: bob.outer, data: message})
+			synctest.Wait()
+		}
+		for i := range 10 {
+			initiate(i)
+		}
+		if got := count(network.sent(), wire.TypeResponse); got != 1 {
+			t.Errorf("%d responses to ten handshakes at once, want 1", got)
+		}
+		time.Sleep(minInitiationInterval)
+		initiate(10)
+		if got := count(network.sent(), wire.TypeResponse); got != 1 {
+			t.Errorf("%d responses to a handshake after the interval, want 1", got)
+		}
+	})
+}
+
+// TestTimerRespectsLateChanges covers a timer that expires while something else holds
+// the peer's mutex. What happens under the mutex must win.
+func TestTimerRespectsLateChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := new(peer)
+		var runs atomic.Int32
+		timer := newTimer(p, func() { runs.Add(1) })
+
+		p.mu.Lock()
+		timer.reset(time.Second)
+		time.Sleep(time.Second)
+		timer.stop()
+		p.mu.Unlock()
+		synctest.Wait()
+		if runs.Load() != 0 {
+			t.Error("the action ran although the timer had been stopped")
+		}
+
+		p.mu.Lock()
+		timer.reset(time.Second)
+		time.Sleep(time.Second)
+		timer.reset(time.Second)
+		p.mu.Unlock()
+		synctest.Wait()
+		if runs.Load() != 0 {
+			t.Error("the action ran although the timer had been postponed")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if runs.Load() != 1 {
+			t.Errorf("the action ran %d times, want once", runs.Load())
 		}
 	})
 }
