@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -33,6 +34,8 @@ func (c *Coordinator) Serve(ctx context.Context, listener net.Listener, certific
 		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certificate}},
 		ReadHeaderTimeout: readTimeout,
 		IdleTimeout:       idleTimeout,
+		// These are about clients that misbehave or go away.
+		ErrorLog: slog.NewLogLogger(c.log.Handler(), slog.LevelDebug),
 		// Watching nodes notice the end through this.
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}

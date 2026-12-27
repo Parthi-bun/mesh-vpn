@@ -123,7 +123,7 @@ func (s *server) mustJoin(name, address string) node {
 }
 
 // watch returns the updates that a node gets, and a function that disconnects it and
-// returns the reason why watching ended.
+// returns the reason why watching ended. The updates are closed at that point.
 func (s *server) watch(n node, port uint16) (<-chan control.Network, func() error) {
 	ctx, cancel := context.WithCancel(s.Context())
 	s.Cleanup(cancel)
@@ -131,6 +131,7 @@ func (s *server) watch(n node, port uint16) (<-chan control.Network, func() erro
 	client := s.client
 	go func() {
 		done <- client.Watch(ctx, n.token, port, func(network control.Network) { updates <- network })
+		close(updates)
 	}()
 	return updates, func() error { cancel(); return <-done }
 }
@@ -142,12 +143,31 @@ func (s *server) expect(updates <-chan control.Network, want string) {
 	var got string
 	for {
 		select {
-		case network := <-updates:
+		case network, ok := <-updates:
+			if !ok {
+				s.Fatalf("disconnected after hearing %q, want %q", got, want)
+			}
 			if got = s.describe(network); got == want {
 				return
 			}
 		case <-timeout:
 			s.Fatalf("last heard %q, want %q", got, want)
+		}
+	}
+}
+
+// expectEnd waits for the server to end a connection.
+func (s *server) expectEnd(updates <-chan control.Network) {
+	s.Helper()
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case _, ok := <-updates:
+			if !ok {
+				return
+			}
+		case <-timeout:
+			s.Fatal("the connection is still open")
 		}
 	}
 }
@@ -279,6 +299,7 @@ func TestRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.expect(updates, "phone@127.0.0.1:2000 v1")
+	s.expectEnd(stolen)
 	if err := disconnect(); err == nil || errors.Is(err, context.Canceled) {
 		t.Errorf("the connection of a revoked node ended with %v", err)
 	}
