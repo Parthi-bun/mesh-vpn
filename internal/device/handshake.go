@@ -1,0 +1,155 @@
+package device
+
+import (
+	"context"
+	"net/netip"
+	"time"
+
+	"meshvpn/internal/cookie"
+	"meshvpn/internal/noise"
+	"meshvpn/internal/ratelimit"
+	"meshvpn/internal/wire"
+)
+
+const (
+	// handshakeQueueSize is how many handshake messages may wait to be processed.
+	handshakeQueueSize = 1024
+	// overloadThreshold is the queue length from which the node counts as overloaded.
+	overloadThreshold = handshakeQueueSize / 8
+	// overloadCooldown keeps it overloaded for a while after the queue shrinks, so
+	// that it doesn't alternate between the two states.
+	overloadCooldown = time.Second
+)
+
+// handshakeMessage is a handshake message or cookie reply that hasn't been
+// authenticated yet.
+type handshakeMessage struct {
+	kind     wire.Type
+	datagram []byte
+	source   netip.AddrPort
+}
+
+// processHandshakes handles queued messages one at a time until ctx is cancelled.
+func (d *Device) processHandshakes(ctx context.Context) {
+	guard := newGuard(d.identity.PublicKey())
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case message := <-d.handshakes:
+			d.processHandshake(message, guard)
+		}
+	}
+}
+
+func (d *Device) processHandshake(message handshakeMessage, guard *guard) {
+	if message.kind == wire.TypeCookieReply {
+		d.processCookieReply(message)
+		return
+	}
+	switch guard.inspect(message, len(d.handshakes)) {
+	case admit:
+		if message.kind == wire.TypeInitiation {
+			d.processInitiation(message)
+		} else {
+			d.processResponse(message)
+		}
+	case challenge:
+		d.sendCookieReply(guard.checker.Reply(message.datagram, message.source), message.source)
+	case drop:
+		d.log.Debug("dropped handshake message", "source", message.source, "reason", "refused by guard")
+	}
+}
+
+func (d *Device) processInitiation(message handshakeMessage) {
+	initiation, err := wire.ParseInitiation(message.datagram)
+	if err != nil {
+		return
+	}
+	handshake, err := noise.ReadInitiation(d.identity, initiation)
+	if err != nil {
+		d.log.Debug("dropped handshake initiation", "source", message.source, "reason", err)
+		return
+	}
+	p, known := d.peers[handshake.Remote]
+	if !known {
+		d.log.Debug("dropped handshake initiation", "source", message.source, "reason", "unknown peer")
+		return
+	}
+	p.receivedInitiation(handshake, message.source)
+}
+
+func (d *Device) processResponse(message handshakeMessage) {
+	response, err := wire.ParseResponse(message.datagram)
+	if err != nil {
+		return
+	}
+	if p := d.indices.peer(response.Receiver); p != nil {
+		p.receivedResponse(response, message.source)
+	}
+}
+
+func (d *Device) processCookieReply(message handshakeMessage) {
+	reply, err := wire.ParseCookieReply(message.datagram)
+	if err != nil {
+		return
+	}
+	if p := d.indices.peer(reply.Receiver); p != nil {
+		p.receivedCookieReply(reply)
+	}
+}
+
+func (d *Device) sendCookieReply(reply *wire.CookieReply, destination netip.AddrPort) {
+	if _, err := d.conn.WriteToUDPAddrPort(reply.Marshal(), destination); err != nil {
+		d.log.Debug("datagram not sent", "endpoint", destination, "error", err)
+		return
+	}
+	d.log.Debug("sent cookie reply", "destination", destination)
+}
+
+// guard decides which handshake messages are worth the cost of processing. Only
+// processHandshakes uses it.
+type guard struct {
+	checker         *cookie.Checker
+	limiter         ratelimit.Limiter
+	overloadedUntil time.Time
+}
+
+// verdict is what to do with a handshake message.
+type verdict int
+
+const (
+	drop verdict = iota
+	challenge
+	admit
+)
+
+func newGuard(local noise.PublicKey) *guard {
+	return &guard{checker: cookie.NewChecker(local)}
+}
+
+// inspect judges a message, given how many more are waiting behind it.
+func (g *guard) inspect(message handshakeMessage, queued int) verdict {
+	if !g.checker.CheckMAC1(message.datagram) {
+		return drop
+	}
+	if !g.overloaded(queued) {
+		return admit
+	}
+	if !g.checker.CheckMAC2(message.datagram, message.source) {
+		return challenge
+	}
+	// The source address is genuine, so limiting it can't hurt anyone else.
+	if !g.limiter.Allow(message.source.Addr()) {
+		return drop
+	}
+	return admit
+}
+
+func (g *guard) overloaded(queued int) bool {
+	now := time.Now()
+	if queued >= overloadThreshold {
+		g.overloadedUntil = now.Add(overloadCooldown)
+	}
+	return now.Before(g.overloadedUntil)
+}

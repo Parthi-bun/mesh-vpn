@@ -1,0 +1,304 @@
+package device
+
+import (
+	"bytes"
+	"log/slog"
+	"net/netip"
+	"sync"
+	"time"
+
+	"meshvpn/internal/cookie"
+	"meshvpn/internal/noise"
+	"meshvpn/internal/wire"
+)
+
+const (
+	// maxStagedPackets limits how many packets wait for a handshake to finish.
+	maxStagedPackets = 128
+	// minInitiationInterval limits how often a peer may start a handshake.
+	minInitiationInterval = time.Second / 50
+)
+
+// peer is everything known about one peer.
+//
+// Methods documented as events lock mu themselves. All others expect the caller to
+// hold it.
+type peer struct {
+	device    *Device
+	log       *slog.Logger
+	publicKey noise.PublicKey
+	psk       noise.PresharedKey
+
+	mu       sync.Mutex
+	endpoint netip.AddrPort
+	stamper  *cookie.Stamper
+	keys     keyring
+	timers   timers
+
+	// pending is a handshake that this node started and that has no response yet.
+	pending           *pendingHandshake
+	lastHandshakeSent time.Time
+
+	// The newest initiation accepted from the peer. Older ones are replays.
+	newestInitiation       noise.Timestamp
+	lastInitiationReceived time.Time
+
+	// staged packets wait for a session to encrypt them, oldest first.
+	staged [][]byte
+	// buffer is reused for every message sent.
+	buffer []byte
+}
+
+type pendingHandshake struct {
+	index     uint32
+	initiator *noise.Initiator
+}
+
+func newPeer(d *Device, config PeerConfig) *peer {
+	p := &peer{
+		device:    d,
+		log:       d.log.With("peer", config.PublicKey),
+		publicKey: config.PublicKey,
+		psk:       config.PresharedKey,
+		endpoint:  config.Endpoint,
+		stamper:   cookie.NewStamper(config.PublicKey),
+	}
+	p.keys.retire = func(s *session) { d.indices.release(s.localIndex) }
+	p.timers = newTimers(p, config.PersistentKeepalive)
+	return p
+}
+
+// start is the event that the device has started.
+func (p *peer) start() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.timers.persistentInterval > 0 {
+		p.sendKeepalive()
+	}
+}
+
+// stop is the event that the device has stopped. Nothing may use the peer after.
+func (p *peer) stop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.timers.stopAll()
+	p.forgetKeys()
+}
+
+// sendPacket is the event that the operating system has a packet for the peer.
+func (p *peer) sendPacket(packet []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.endpoint.IsValid() {
+		p.log.Debug("dropped outgoing packet", "reason", "endpoint isn't known yet")
+		return
+	}
+	if s := p.keys.current; s != nil && s.canSend() {
+		p.transmit(s, packet)
+		return
+	}
+	p.stage(packet)
+	p.startHandshake()
+}
+
+// receivedTransport is the event that a transport message has arrived from the
+// peer and proved to be authentic.
+func (p *peer) receivedTransport(s *session, source netip.AddrPort, hasData bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.endpoint = source
+	if p.keys.confirm(s) {
+		p.sessionEstablished(s)
+		p.transmitStaged(s)
+	}
+	if current := p.keys.current; current != nil && current.wantsRekeyAfterReceiving() {
+		current.rekeyRequested = true
+		p.startHandshake()
+	}
+	p.authenticatedReceived()
+	if hasData {
+		p.dataReceived()
+	}
+}
+
+// receivedInitiation is the event that the peer has started a handshake.
+func (p *peer) receivedInitiation(handshake *noise.Responder, source netip.AddrPort) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !handshake.Timestamp.After(p.newestInitiation) {
+		p.log.Debug("dropped handshake initiation", "source", source, "reason", errReplayed)
+		return
+	}
+	if time.Since(p.lastInitiationReceived) < minInitiationInterval {
+		p.log.Debug("dropped handshake initiation", "source", source, "reason", "too soon after the last one")
+		return
+	}
+	p.newestInitiation = handshake.Timestamp
+	p.lastInitiationReceived = time.Now()
+
+	index := p.device.indices.reserve(p)
+	response, keys, err := handshake.Respond(p.psk, index)
+	if err != nil {
+		p.device.indices.release(index)
+		p.log.Warn("can't respond to handshake", "error", err)
+		return
+	}
+	s := newSession(p, keys, index, response.Receiver, false)
+	p.device.indices.activate(s)
+	p.keys.addAnswered(s)
+	p.endpoint = source
+
+	p.sendHandshakeMessage(response.Marshal())
+	p.sessionDerived()
+	p.authenticatedReceived()
+}
+
+// receivedResponse is the event that something has answered a handshake that this
+// node started.
+func (p *peer) receivedResponse(response *wire.Response, source netip.AddrPort) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pending == nil || p.pending.index != response.Receiver {
+		p.log.Debug("dropped handshake response", "source", source, "reason", "no handshake is waiting for it")
+		return
+	}
+	keys, err := p.pending.initiator.Finish(response)
+	if err != nil {
+		p.log.Debug("dropped handshake response", "source", source, "reason", err)
+		return
+	}
+	s := newSession(p, keys, p.pending.index, response.Sender, true)
+	p.pending = nil // The session has taken over the index.
+	p.device.indices.activate(s)
+	p.keys.addInitiated(s)
+	p.endpoint = source
+
+	p.sessionDerived()
+	p.authenticatedReceived()
+	p.sessionEstablished(s)
+	if len(p.staged) == 0 {
+		// The peer can't use the session until it receives something.
+		p.transmit(s, nil)
+		return
+	}
+	p.transmitStaged(s)
+}
+
+// receivedCookieReply is the event that the peer, or someone pretending to be the
+// peer, wants proof of this node's address before it does a handshake.
+func (p *peer) receivedCookieReply(reply *wire.CookieReply) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.stamper.ReadReply(reply); err != nil {
+		p.log.Debug("dropped cookie reply", "reason", err)
+		return
+	}
+	// The next attempt will include the cookie. Trying again right away would only
+	// add to the peer's load.
+	p.log.Debug("received cookie reply")
+}
+
+// startHandshake asks the peer for a new session, unless a handshake message was
+// sent only a moment ago.
+func (p *peer) startHandshake() {
+	p.timers.handshakeAttempts = 0
+	p.sendInitiation()
+}
+
+func (p *peer) sendInitiation() {
+	if time.Since(p.lastHandshakeSent) < rekeyTimeout {
+		return
+	}
+	index := p.device.indices.reserve(p)
+	now := noise.TimestampAt(time.Now())
+	initiator, initiation, err := noise.Initiate(p.device.identity, p.publicKey, p.psk, index, now)
+	if err != nil {
+		p.device.indices.release(index)
+		p.log.Warn("can't start handshake", "error", err)
+		return
+	}
+	p.abandonPendingHandshake()
+	p.pending = &pendingHandshake{index: index, initiator: initiator}
+	p.sendHandshakeMessage(initiation.Marshal())
+	p.initiationSent()
+}
+
+func (p *peer) sendHandshakeMessage(message []byte) {
+	p.stamper.Stamp(message)
+	p.lastHandshakeSent = time.Now()
+	p.write(message)
+	p.authenticatedSent()
+}
+
+func (p *peer) abandonPendingHandshake() {
+	if p.pending != nil {
+		p.device.indices.release(p.pending.index)
+		p.pending = nil
+	}
+}
+
+// sessionEstablished records that both sides are known to have the same keys.
+func (p *peer) sessionEstablished(s *session) {
+	role := "responder"
+	if s.initiator {
+		role = "initiator"
+	}
+	p.log.Info("session established", "role", role, "endpoint", p.endpoint)
+	p.handshakeCompleted()
+}
+
+// stage keeps a copy of a packet until there is a session. If too many are waiting
+// it drops the oldest, which is the least likely to still be wanted.
+func (p *peer) stage(packet []byte) {
+	if len(p.staged) == maxStagedPackets {
+		p.staged = p.staged[1:]
+	}
+	p.staged = append(p.staged, bytes.Clone(packet))
+}
+
+func (p *peer) transmitStaged(s *session) {
+	staged := p.staged
+	p.staged = nil
+	for _, packet := range staged {
+		p.transmit(s, packet)
+	}
+}
+
+// sendKeepalive sends an empty message, starting a handshake first if necessary.
+func (p *peer) sendKeepalive() {
+	if !p.endpoint.IsValid() {
+		return
+	}
+	if s := p.keys.current; s != nil && s.canSend() {
+		p.transmit(s, nil)
+		return
+	}
+	p.startHandshake()
+}
+
+// transmit encrypts and sends a packet, or a keepalive if it is empty.
+func (p *peer) transmit(s *session, packet []byte) {
+	p.buffer = s.seal(p.buffer, packet, p.device.mtu)
+	p.write(p.buffer)
+	p.authenticatedSent()
+	if len(packet) > 0 {
+		p.dataSent()
+	}
+	if s.wantsRekeyAfterSending() {
+		p.startHandshake()
+	}
+}
+
+// write sends a datagram. Failures are not fatal: IP doesn't promise delivery, and
+// the network may be back in a moment.
+func (p *peer) write(datagram []byte) {
+	if _, err := p.device.conn.WriteToUDPAddrPort(datagram, p.endpoint); err != nil {
+		p.log.Debug("datagram not sent", "endpoint", p.endpoint, "error", err)
+	}
+}
+
+// forgetKeys drops everything that could decrypt past or future messages.
+func (p *peer) forgetKeys() {
+	p.abandonPendingHandshake()
+	p.keys.clear()
+}

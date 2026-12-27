@@ -39,6 +39,57 @@ Unit tests also run directly on macOS:
 go test -race ./...
 ```
 
+## Using it
+
+`meshd` runs a tunnel in user space. It needs Linux and root, and reads the same file format as `wg setconf`:
+
+```ini
+[Interface]
+PrivateKey = <output of "wg genkey">
+ListenPort = 51820
+
+[Peer]
+PublicKey = <the peer's public key>
+AllowedIPs = 10.0.0.2/32
+Endpoint = 192.0.2.2:51820
+```
+
+```bash
+go build ./cmd/meshd
+```
+
+```bash
+sudo ./meshd -interface mesh0 -config mesh0.conf
+```
+
+Then give the device its address inside the tunnel, from another terminal:
+
+```bash
+sudo ip address add 10.0.0.1/24 dev mesh0
+```
+
+The other side can run `meshd` or any other WireGuard implementation.
+
+### Limits
+
+- Endpoints must be IP addresses, not host names.
+- There is no equivalent of `wg-quick`: you assign addresses and routes yourself. Routing all traffic through the tunnel (`0.0.0.0/0`) needs a separate route to the peer's endpoint, or the encrypted packets would enter the tunnel again.
+- The congestion bits (ECN) of packets inside the tunnel aren't copied to the outside.
+- Go can't guarantee that keys are erased from memory once they are dropped.
+
+## How it is organised
+
+| Package | What it does |
+|---|---|
+| `cmd/meshd` | The program: reads the configuration, opens the devices and runs the node |
+| `internal/device` | Sessions, timers and the path of a packet through the tunnel |
+| `internal/noise` | The handshake |
+| `internal/cookie`, `internal/ratelimit` | Protection against floods |
+| `internal/replay` | Rejection of repeated messages |
+| `internal/allowedips` | Which peer owns which address |
+| `internal/wire`, `internal/packet` | Message and packet formats |
+| `internal/tun` | Virtual network interfaces |
+
 ---
 
 WireGuard is a registered trademark of Jason A. Donenfeld. This project is not affiliated with or endorsed by the WireGuard project.

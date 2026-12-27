@@ -1,0 +1,203 @@
+package device
+
+import (
+	"crypto/cipher"
+	"encoding/binary"
+	"errors"
+	"math"
+	"time"
+
+	"golang.org/x/crypto/chacha20poly1305"
+
+	"meshvpn/internal/noise"
+	"meshvpn/internal/replay"
+	"meshvpn/internal/wire"
+)
+
+// These limits are part of the protocol, so both sides rely on them.
+const (
+	// A session is replaced after rekeyAfterTime and useless after rejectAfterTime.
+	rekeyAfterTime  = 120 * time.Second
+	rejectAfterTime = 180 * time.Second
+
+	// The same, for the number of messages sent. Reaching these takes centuries, but
+	// a repeated counter would break the encryption.
+	rekeyAfterMessages  = 1 << 60
+	rejectAfterMessages = math.MaxUint64 - 1<<13
+
+	// Packets are padded to a multiple of this to blur their length.
+	paddingMultiple = 16
+)
+
+var (
+	errSessionExpired = errors.New("session has expired")
+	errNotAuthentic   = errors.New("message is not authentic")
+	errReplayed       = errors.New("message is a replay or too old")
+)
+
+// session holds the keys that one handshake produced.
+type session struct {
+	peer      *peer
+	initiator bool // Whether this node started the handshake.
+	created   time.Time
+
+	// Each side picks the index that the other puts in its messages.
+	localIndex  uint32
+	remoteIndex uint32
+
+	send    cipher.AEAD
+	receive cipher.AEAD
+
+	// nextCounter numbers sent messages. Guarded by peer.mu.
+	nextCounter uint64
+	// rekeyRequested prevents each received message from asking for a new session
+	// once this one is nearly over. Guarded by peer.mu.
+	rekeyRequested bool
+
+	// window tracks received messages. Only receiveDatagrams uses it.
+	window replay.Window
+}
+
+func newSession(p *peer, keys noise.SessionKeys, localIndex, remoteIndex uint32, initiator bool) *session {
+	return &session{
+		peer:        p,
+		initiator:   initiator,
+		created:     time.Now(),
+		localIndex:  localIndex,
+		remoteIndex: remoteIndex,
+		send:        newAEAD(keys.Send),
+		receive:     newAEAD(keys.Receive),
+	}
+}
+
+func newAEAD(key [noise.KeySize]byte) cipher.AEAD {
+	aead, err := chacha20poly1305.New(key[:])
+	if err != nil {
+		// Only possible if the key has the wrong size.
+		panic("device: " + err.Error())
+	}
+	return aead
+}
+
+func (s *session) age() time.Duration { return time.Since(s.created) }
+
+// canSend reports whether the session may still encrypt messages.
+func (s *session) canSend() bool {
+	return s.age() < rejectAfterTime && s.nextCounter < rejectAfterMessages
+}
+
+// wantsRekeyAfterSending reports whether it is time to replace the session. Only
+// the initiator acts on age, or both sides would start a handshake at once.
+func (s *session) wantsRekeyAfterSending() bool {
+	return s.nextCounter > rekeyAfterMessages || s.initiator && s.age() >= rekeyAfterTime
+}
+
+// wantsRekeyAfterReceiving covers an initiator that only receives. It waits until
+// the session would otherwise end before a keepalive and a handshake could finish.
+func (s *session) wantsRekeyAfterReceiving() bool {
+	return s.initiator && !s.rekeyRequested && s.age() >= rejectAfterTime-keepaliveTimeout-rekeyTimeout
+}
+
+// seal encrypts a packet, or a keepalive if it is empty, into a transport message.
+// It reuses the buffer's storage. The caller must check canSend first.
+func (s *session) seal(buffer, packet []byte, mtu int) []byte {
+	counter := s.nextCounter
+	s.nextCounter++
+
+	message := wire.AppendTransportHeader(buffer[:0], s.remoteIndex, counter)
+	message = append(message, packet...)
+	message = append(message, make([]byte, paddedSize(len(packet), mtu)-len(packet))...)
+	header, plaintext := message[:wire.TransportHeaderSize], message[wire.TransportHeaderSize:]
+	return s.send.Seal(header, nonce(counter), plaintext, nil)
+}
+
+// open decrypts a transport message in place. The result may end in padding.
+func (s *session) open(message wire.Transport) ([]byte, error) {
+	if s.age() >= rejectAfterTime || message.Counter >= rejectAfterMessages {
+		return nil, errSessionExpired
+	}
+	plaintext, err := s.receive.Open(message.Ciphertext[:0], nonce(message.Counter), message.Ciphertext, nil)
+	if err != nil {
+		return nil, errNotAuthentic
+	}
+	if !s.window.Accept(message.Counter) {
+		return nil, errReplayed
+	}
+	return plaintext, nil
+}
+
+// nonce encodes a counter the way ChaCha20-Poly1305 expects it in this protocol.
+func nonce(counter uint64) []byte {
+	n := make([]byte, chacha20poly1305.NonceSize)
+	binary.LittleEndian.PutUint64(n[4:], counter)
+	return n
+}
+
+// paddedSize rounds a packet's size up, but not past the MTU, which could make the
+// message too large for the network.
+func paddedSize(size, mtu int) int {
+	rounded := (size + paddingMultiple - 1) / paddingMultiple * paddingMultiple
+	return max(size, min(rounded, mtu))
+}
+
+// keyring holds a peer's sessions. Keeping the neighbours of the current one means
+// that messages in flight during a handover aren't lost.
+type keyring struct {
+	// previous still decrypts messages that were sent before the handover.
+	previous *session
+	// current encrypts everything that is sent.
+	current *session
+	// next is a session that the peer started and hasn't used yet. Until it does,
+	// the peer might not have received our response, so we can't send with it.
+	next *session
+
+	// retire is called with every session that is dropped.
+	retire func(*session)
+}
+
+// addInitiated adds a session from a handshake that this node started. The peer
+// has responded, so the session is ready for use.
+func (k *keyring) addInitiated(s *session) {
+	if k.next != nil {
+		// The peer started a handshake at the same time and may already be sending
+		// with the result, so that is more useful to keep than the current session.
+		k.replace(&k.previous, k.next)
+		k.next = nil
+		k.replace(&k.current, s)
+		return
+	}
+	k.replace(&k.previous, k.current)
+	k.current = s
+}
+
+// addAnswered adds a session from a handshake that the peer started.
+func (k *keyring) addAnswered(s *session) {
+	k.replace(&k.previous, nil)
+	k.replace(&k.next, s)
+}
+
+// confirm records that the peer has used a session. It reports whether that made
+// it the current one.
+func (k *keyring) confirm(s *session) bool {
+	if s != k.next {
+		return false
+	}
+	k.replace(&k.previous, k.current)
+	k.current, k.next = k.next, nil
+	return true
+}
+
+// clear drops all sessions.
+func (k *keyring) clear() {
+	k.replace(&k.previous, nil)
+	k.replace(&k.current, nil)
+	k.replace(&k.next, nil)
+}
+
+// replace puts a session in a slot and retires the one that was there.
+func (k *keyring) replace(slot **session, s *session) {
+	if *slot != nil {
+		k.retire(*slot)
+	}
+	*slot = s
+}

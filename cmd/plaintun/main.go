@@ -77,23 +77,23 @@ func run(ctx context.Context, args []string) error {
 // forward copies packets in both directions until ctx is cancelled or reading
 // from either side fails.
 func forward(ctx context.Context, device *tun.Device, conn *net.UDPConn, peer netip.AddrPort) error {
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
+	running, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
 
 	var directions sync.WaitGroup
-	directions.Go(func() { cancel(deviceToNetwork(device, conn, peer)) })
-	directions.Go(func() { cancel(networkToDevice(conn, device, peer)) })
+	directions.Go(func() { stop(deviceToNetwork(device, conn, peer)) })
+	directions.Go(func() { stop(networkToDevice(conn, device, peer)) })
 
 	// Closing both ends unblocks the reads, whichever side stopped first.
-	<-ctx.Done()
+	<-running.Done()
 	device.Close()
 	conn.Close()
 	directions.Wait()
 
-	if err := context.Cause(ctx); !errors.Is(err, context.Canceled) {
-		return err
+	if ctx.Err() != nil {
+		return nil // Stopping was requested.
 	}
-	return nil
+	return context.Cause(running)
 }
 
 // deviceToNetwork sends every packet that the operating system routes into the
