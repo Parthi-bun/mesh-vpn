@@ -1,6 +1,6 @@
 # Which nodes can connect directly?
 
-This is a prediction, written before the project has any code to get through a NAT. Later, the lab will try every pair for real, and the results will be published next to it. A difference means that either the code or this reasoning is wrong.
+This is a prediction, written before the project has any code to get through a NAT. Later, the lab will try every pair for real, and the results will be published next to it. A difference means that the code, this reasoning or one of the assumptions below is wrong.
 
 ## The seven kinds of access
 
@@ -24,6 +24,9 @@ A NAT has two independent properties ([RFC 4787](https://www.rfc-editor.org/rfc/
 - Each node sits behind a NAT of its own. Two nodes that share one are a separate case.
 - A node learns its external address and port by asking a public server, from the same socket that the tunnel uses.
 - Both nodes learn each other's external address through the relay, then send to it at the same time and repeat until something arrives.
+- They do so while the mappings are fresh. A NAT forgets a mapping after a while without packets, in the lab after 30 seconds, and the address that the other node was told then leads nowhere.
+- Each NAT has one public address. Large providers have several, and some use a different one for each destination.
+- A symmetric NAT picks each port at random. Many real ones count upwards instead, which makes the next port easy to guess.
 - Neither node guesses port numbers or asks its router to open one.
 
 ## Reasoning
@@ -56,6 +59,7 @@ Of 28 pairs, 18 connect directly and 10 use the relay.
 
 ## What this leaves out
 
-- Port-restricted with symmetric can succeed by trying hundreds of ports at once, relying on the birthday paradox. That looks like a port scan to a firewall and takes seconds, so the relay is the better answer.
-- Some routers offer to open a port on request (UPnP, NAT-PMP, PCP). Any node with that is as good as full cone.
+- Port-restricted with symmetric can succeed if one side opens hundreds of sockets and the other tries hundreds of ports, relying on the birthday paradox. That looks like a port scan to a firewall and takes seconds, so the relay is the better answer.
+- Some routers offer to open a port on request (UPnP, NAT-PMP, PCP). A node with that is as good as full cone, unless there is a second NAT behind the router, as with carrier-grade.
+- Two nodes behind one NAT can use their private addresses. Behind one carrier-grade NAT they can't, because each has a home router of its own. They depend on whether the provider's NAT sends packets for its own public address back inside, which is called hairpinning. The lab's NATs don't do that yet.
 - Nothing here says how common each kind is. That needs real networks.
