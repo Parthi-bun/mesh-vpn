@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -32,10 +33,10 @@ func stateFlag(flags *flag.FlagSet) *string {
 }
 
 func up(ctx context.Context, args []string) error {
-	flags := newFlags("up", "[JOINKEY]")
+	flags := newFlags("up", "")
 	state := stateFlag(flags)
 	name := flags.String("interface", "mesh0", "`name` of the network interface to create")
-	if err := parse(flags, args, 0, 1); err != nil {
+	if err := parse(flags, args, 0, 0); err != nil {
 		return err
 	}
 	dir, err := filepath.Abs(*state)
@@ -43,18 +44,15 @@ func up(ctx context.Context, args []string) error {
 		return err
 	}
 	if s, err := node.GetStatus(ctx, dir); err == nil {
-		if flags.NArg() > 0 {
-			return node.ErrAlreadyJoined
-		}
 		fmt.Printf("%s is already up at %v\n", s.Name, s.Address)
 		return nil
 	}
-	if flags.NArg() > 0 {
-		key, err := control.ParseJoinKey(flags.Arg(0))
-		if err != nil {
-			return err
-		}
-		if err := node.Join(ctx, dir, key); err != nil {
+	joined, err := node.Joined(dir)
+	if err != nil {
+		return err
+	}
+	if !joined {
+		if err := join(ctx, dir); err != nil {
 			return fmt.Errorf("can't join: %w", err)
 		}
 	}
@@ -70,6 +68,21 @@ func up(ctx context.Context, args []string) error {
 		fmt.Printf("There is no connection to the server yet, so changes to the mesh are unknown: %s\n", s.Problem)
 	}
 	return nil
+}
+
+// join asks for a join key and uses it. The key isn't an argument of the command, because
+// everybody on the computer can see those.
+func join(ctx context.Context, dir string) error {
+	fmt.Fprint(os.Stderr, "Join key: ")
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	key, err := control.ParseJoinKey(strings.TrimSpace(line))
+	if err != nil {
+		return err
+	}
+	return node.Join(ctx, dir, key)
 }
 
 // startDaemon starts meshd in the background, and returns once it runs.

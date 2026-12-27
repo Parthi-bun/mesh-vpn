@@ -86,6 +86,8 @@ Until NAT traversal is done, nodes have to be able to reach each other's UDP por
 bin/meshctl admin init
 ```
 
+The file that it creates contains the key and a record of all your decisions. Keep a copy, and renew it after every change.
+
 **2. Start the server** on a machine that all nodes can reach. It logs an address that starts with `mesh://`.
 
 ```bash
@@ -107,8 +109,10 @@ bin/meshctl admin invite -tag server web
 **5. Join**, on that node. `meshctl` starts `meshd`, which should be in the same directory.
 
 ```bash
-sudo bin/meshctl up JOIN_KEY
+sudo bin/meshctl up
 ```
+
+It asks for the join key. Later, the same command starts the VPN again.
 
 **6. Say what is allowed.** At first, nothing is. Rules are only needed for the side that connects, since answers are always allowed:
 

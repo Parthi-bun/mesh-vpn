@@ -6,11 +6,19 @@
 package firewall
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os/exec"
 	"strings"
+	"sync"
+	"time"
 )
+
+// refreshInterval is how often the rules are put in place again. The system's own firewall
+// often begins by deleting all rules, whoever they belong to, when it is reloaded.
+const refreshInterval = 10 * time.Second
 
 // rules replace those with the same name, if there are any left from a crash. The first
 // protects the node's address. The second drops packets that pretend to come from a member.
@@ -27,24 +35,48 @@ table ip %[1]s {
 }
 `
 
+// Protection is in force until Remove is called.
+type Protection struct {
+	table       string
+	stopRefresh func()
+}
+
 // Protect makes sure that the address, and the network around it, can only be used through
 // one interface, which doesn't have to exist yet. It needs the nft command.
-func Protect(interfaceName string, address netip.Prefix) error {
-	err := nft(fmt.Sprintf(rules, table(address), interfaceName, address.Addr(), address.Masked()))
-	if err != nil {
-		return fmt.Errorf("protecting %v from other networks: %w", address.Addr(), err)
+func Protect(interfaceName string, address netip.Prefix, log *slog.Logger) (*Protection, error) {
+	table := "meshvpn_" + strings.ReplaceAll(address.Addr().String(), ".", "_")
+	script := fmt.Sprintf(rules, table, interfaceName, address.Addr(), address.Masked())
+	if err := nft(script); err != nil {
+		return nil, fmt.Errorf("protecting %v from other networks: %w", address.Addr(), err)
 	}
-	return nil
+	ctx, cancel := context.WithCancel(context.Background())
+	var refreshing sync.WaitGroup
+	refreshing.Go(func() { refresh(ctx, script, log) })
+	return &Protection{table: table, stopRefresh: func() {
+		cancel()
+		refreshing.Wait()
+	}}, nil
+}
+
+func refresh(ctx context.Context, script string, log *slog.Logger) {
+	ticker := time.NewTicker(refreshInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := nft(script); err != nil {
+				log.Error("can't protect the mesh from other networks", "error", err)
+			}
+		}
+	}
 }
 
 // Remove undoes Protect.
-func Remove(address netip.Prefix) error {
-	return nft("delete table ip " + table(address))
-}
-
-// table returns a name that belongs to an address.
-func table(address netip.Prefix) string {
-	return "meshvpn_" + strings.ReplaceAll(address.Addr().String(), ".", "_")
+func (p *Protection) Remove() error {
+	p.stopRefresh()
+	return nft("delete table ip " + p.table)
 }
 
 // nft applies all changes in a script, or none.

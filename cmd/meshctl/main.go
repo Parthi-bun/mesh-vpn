@@ -15,7 +15,7 @@ import (
 const usage = `Usage: meshctl COMMAND
 
 On every node, as root:
-  up [JOINKEY]       start the VPN, after joining a mesh if a key is given
+  up                 start the VPN. The first time, it asks for a join key
   down               stop the VPN
   status             show the other nodes and the connections to them
   ping NAME          check the connection to another node

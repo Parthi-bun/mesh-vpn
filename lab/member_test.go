@@ -88,7 +88,7 @@ func (h *headquarters) join(t *testing.T, name string, options ...string) *membe
 		}
 		m.Try(m.command("down")...) // It may be down already.
 	})
-	out := m.ctl(t, "up", key)
+	out := m.Run(t, append([]string{"sh", "-c", `echo "$0" | "$@"`, key}, m.command("up")...)...)
 	fields := strings.Fields(out)
 	ip, err := netip.ParseAddr(fields[len(fields)-1])
 	if err != nil {
@@ -178,9 +178,23 @@ func TestNeighbour(t *testing.T) {
 	neighbour := h.internet.Host(t)
 	neighbour.Run(t, "ping", "-n", "-c", "1", "-W", "1", web.IP.String())
 	neighbour.Run(t, "ip", "route", "add", web.ip.String(), "via", web.IP.String())
-	if out, err := neighbour.Try("ping", "-n", "-c", "2", "-i", "0.2", "-W", "1", web.ip.String()); err == nil {
-		t.Errorf("a neighbour can reach the address in the mesh:\n%s", out)
+	mustNotReach := func(when string) {
+		t.Helper()
+		if out, err := neighbour.Try("ping", "-n", "-c", "2", "-i", "0.2", "-W", "1", web.ip.String()); err == nil {
+			t.Errorf("a neighbour can reach the address in the mesh %s:\n%s", when, out)
+		}
 	}
+	mustNotReach("at first")
+
+	// Many firewalls do this when they are reloaded.
+	web.Run(t, "nft", "flush", "ruleset")
+	netlab.Eventually(t, 15*time.Second, func() error {
+		if out := web.Run(t, "nft", "list", "tables"); !strings.Contains(out, "meshvpn") {
+			return errors.New("the rules are still missing")
+		}
+		return nil
+	})
+	mustNotReach("after its firewall was reloaded")
 
 	// It can't pretend to be a member either.
 	socket := web.ListenUDP(t, netip.AddrPortFrom(web.IP, 9000))
