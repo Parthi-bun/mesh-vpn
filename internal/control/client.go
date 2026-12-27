@@ -1,0 +1,147 @@
+package control
+
+import (
+	"bufio"
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"time"
+
+	"meshvpn/internal/membership"
+	"meshvpn/internal/signed"
+)
+
+const (
+	// requestTimeout covers everything except watching.
+	requestTimeout = 15 * time.Second
+	// silenceTimeout is how long a server may be silent before the connection is given up.
+	silenceTimeout = 3 * HeartbeatInterval
+	// maxNetworkSize keeps a hostile server from filling up the memory.
+	maxNetworkSize = 32 << 20
+)
+
+// Client talks to one server.
+type Client struct {
+	server Server
+	http   *http.Client
+}
+
+// NewClient returns a client that only accepts the server with the right fingerprint.
+func NewClient(server Server) *Client {
+	// This uses HTTP/1.1, which opens a new connection after every failure. HTTP/2 could
+	// go on using one that has died without a sign.
+	return &Client{server: server, http: &http.Client{Transport: &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: requestTimeout}).DialContext,
+		TLSHandshakeTimeout: requestTimeout,
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS13,
+			// This turns off the check against certificate authorities. The one below
+			// takes its place, and is stricter.
+			InsecureSkipVerify: true,
+			VerifyConnection: func(state tls.ConnectionState) error {
+				if FingerprintOf(state.PeerCertificates[0]) != server.Fingerprint {
+					return errors.New("server has the wrong key: it was replaced, or someone is in between")
+				}
+				return nil
+			},
+		},
+	}}}
+}
+
+// Join uses an invite for a node. Repeating it with the same claim and token is harmless.
+func (c *Client) Join(ctx context.Context, id membership.ID, claim signed.Document, token Token) (membership.Membership, error) {
+	var response JoinResponse
+	err := c.do(ctx, JoinPath, JoinRequest{ID: id, Claim: claim, Token: token[:]}, &response)
+	return membership.Membership{Invite: response.Invite, Claim: claim}, err
+}
+
+// AddInvite registers a signed invite.
+func (c *Client) AddInvite(ctx context.Context, invite signed.Document) error {
+	return c.do(ctx, InvitesPath, invite, nil)
+}
+
+// SetPolicy replaces the policy with a newer one.
+func (c *Client) SetPolicy(ctx context.Context, policy signed.Document) error {
+	return c.do(ctx, PolicyPath, policy, nil)
+}
+
+// Watch calls update with the state of the mesh, now and after every change, until ctx is
+// cancelled or the connection fails. It always returns an error.
+func (c *Client) Watch(ctx context.Context, token Token, listenPort uint16, update func(Network)) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	silence := time.AfterFunc(silenceTimeout, func() { cancel(errors.New("server has gone silent")) })
+	defer silence.Stop()
+
+	authorization := "Bearer " + base64.StdEncoding.EncodeToString(token[:])
+	response, err := c.send(ctx, WatchPath, authorization, WatchRequest{ListenPort: listenPort})
+	if err != nil {
+		return errors.Join(context.Cause(ctx), err)
+	}
+	defer response.Body.Close()
+	lines := bufio.NewScanner(response.Body)
+	lines.Buffer(nil, maxNetworkSize)
+	for lines.Scan() {
+		silence.Reset(silenceTimeout)
+		if len(lines.Bytes()) == 0 {
+			continue // Just a heartbeat.
+		}
+		var network Network
+		if err := json.Unmarshal(lines.Bytes(), &network); err != nil {
+			return fmt.Errorf("server sent something unexpected: %w", err)
+		}
+		update(network)
+	}
+	return cmp.Or(context.Cause(ctx), lines.Err(), errors.New("server closed the connection"))
+}
+
+// do sends a request and decodes the answer, unless result is nil.
+func (c *Client) do(ctx context.Context, path string, body, result any) error {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	response, err := c.send(ctx, path, "", body)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if result == nil {
+		return nil
+	}
+	return json.NewDecoder(io.LimitReader(response.Body, maxNetworkSize)).Decode(result)
+}
+
+// send sends a request. If the server refuses it, the error is an *Error.
+func (c *Client) send(ctx context.Context, path, authorization string, body any) (*http.Response, error) {
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+c.server.Host+path, bytes.NewReader(encoded))
+	if err != nil {
+		return nil, err
+	}
+	if authorization != "" {
+		request.Header.Set("Authorization", authorization)
+	}
+	response, err := c.http.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode/100 == 2 {
+		return response, nil
+	}
+	defer response.Body.Close()
+	refusal := &Error{Status: response.StatusCode}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(refusal); err != nil {
+		refusal.Message = "no explanation"
+	}
+	return nil, refusal
+}
