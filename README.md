@@ -54,7 +54,7 @@ lab/vm.sh run env MESHVPN_SOAK=24h go test -tags lab -count=1 -v -run TestSoak -
 The lab also simulates the ways in which a node can be connected to the internet: with a public address, behind five kinds of NAT, or on a network that blocks UDP. [lab/README.md](lab/README.md) shows how that works, and [docs/nat-matrix.md](docs/nat-matrix.md) predicts which pairs will be able to connect directly. To run only these tests:
 
 ```bash
-lab/vm.sh run go test -tags lab -count=1 -v -run 'NAT|CarrierGrade|UDPBlocked|External|FirstPackets|Mapping|SameNetwork|Impair' ./lab
+lab/vm.sh run go test -tags lab -count=1 -v -run 'NAT|CarrierGrade|UDPBlocked|External|FirstPackets|Crossing|Mapping|SameNetwork|Impair' ./lab
 ```
 
 Fuzz tests cover everything that parses untrusted input. This runs all of them at once:

@@ -34,4 +34,4 @@ A mistake here would invalidate every result that is measured with them later, s
 | `TestNATProbe/*/natprobe` | Runs this project's own probe, which talks to a STUN server |
 | `TestNATProbe/*/pion` | Runs the checker of the [Pion](https://github.com/pion/stun) project, which shares no code with the other two |
 
-Others cover what a single measurement can't show: each router of a carrier-grade NAT on its own, mappings that expire, hosts that compete for the same ports, and first packets that leave at the same moment.
+Others cover what a single measurement can't show: each router of a carrier-grade NAT on its own, mappings that expire, hosts that compete for the same ports, first packets that leave at the same moment, and packets that cross in the router, as they do in hole punching.

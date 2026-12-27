@@ -10,12 +10,14 @@
 
 **Consequences**
 
-- The kernel tracks flows and the maps track ports, and the two have to agree. Three rules see to that, each with a test that fails without it:
+- The kernel tracks flows and the maps track ports, and the two have to agree. Four rules see to that, each with a test that fails without it:
   - Packets in either direction refresh the maps, just as they refresh the kernel's record. Otherwise a port that is only received on would expire in the maps, and the next flow would get a second port while the first is still in use.
-  - The kernel gives two hosts the same external port if they talk to different destinations. The router drops the first packet of a flow whose port belongs to another host, and the next attempt gets a new port.
+  - The kernel may pick a port that is in use with another destination. The router drops that packet, and the next attempt gets a new port.
   - If the first packets from a port leave at the same moment on different cores, only one may choose the external port. The others are dropped.
-- So a first packet is lost now and then. UDP software has to cope with that anyway.
-- The router must drop unsolicited packets silently. If it answered them, the kernel would track that exchange, and a host inside that contacts the same sender afterwards would get another external port. Hole punching would then fail for a reason that is hard to find. A test covers this too.
+  - If an incoming packet crosses an outgoing one between the same two endpoints, the kernel changes its sender's port to tell the two flows apart. The router drops that packet. Without this rule, about 1 in 250 such crossings showed a wrong sender, and hole punching consists of them.
+- So a first packet is lost now and then, and the next has to wait up to 100 milliseconds. UDP software has to cope with that anyway.
+- The router must drop unsolicited packets silently. If it answered them, the kernel would track that exchange, and a host inside that contacts the same sender afterwards would get another external port, or lose its packets. Hole punching would then fail for a reason that is hard to find. A test covers this too.
+- One gap is left on purpose. A symmetric NAT can give two ports to simultaneous first packets for the same destination, as a real Linux router can. Go sends one packet at a time from each socket, so nodes never cause it.
 - RFC 4787 allows routers to ignore incoming packets when they decide whether a mapping is still in use. Some real ones do, so nodes should send something from time to time, even though the lab doesn't force them to.
 - The routers don't support hairpinning: a host can't reach another one behind the same router through its external address. RFC 4787 asks for it, but not every real router complies. Before two nodes behind one carrier-grade NAT can be measured, the lab needs it as an option.
 - Only IPv4 is simulated. IPv6 networks usually filter without translating.

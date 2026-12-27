@@ -53,7 +53,7 @@ table ip nat {
 		# the map when they are sent again.
 		oifname "wan" meta l4proto udp update @choosing { ip saddr . udp sport limit rate over 10/second burst 1 packets } drop
 {{- end}}
-		oifname "wan" masquerade fully-random
+		oifname "wan" meta mark set 1 masquerade fully-random
 	}
 
 	# Remember who has which port, and keep that from expiring as long as packets flow in
@@ -64,9 +64,14 @@ table ip nat {
 		type filter hook postrouting priority srcnat + 10
 		meta l4proto != udp accept
 
-		# The kernel may pick a port that another host already has, if the two are talking
-		# to different destinations.
-		ct status snat ct original ip saddr . ct original proto-src != @ports ct reply proto-dst @hosts drop
+		# The kernel has just picked a port (mark 1), but it only made sure that no other
+		# flow has the same port and the same destination. Insist on a port of its own.
+		meta mark 1 ct reply proto-dst @hosts drop
+
+		# An incoming packet has crossed an outgoing one of the same two endpoints, so the
+		# kernel had two flows with the same addresses. It told them apart by changing the
+		# sender's port. Drop the packet: the next one belongs to the flow that remains.
+		ct status snat ct status dnat drop
 
 		# Flows that began inside.
 		ct status snat update @ports { ct original ip saddr . ct original proto-src : ct reply proto-dst }
@@ -106,7 +111,7 @@ table ip nat {
 
 	# Drop what is left. If the router answered these packets itself, the kernel would
 	# track them as flows of its own. A host inside that contacts the same remote endpoint
-	# shortly after would then get another external port.
+	# shortly after would then get another external port, or none at all.
 	chain input {
 		type filter hook input priority filter
 		iifname "wan" drop

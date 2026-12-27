@@ -232,6 +232,15 @@ func testFiltering(t *testing.T, inside socket, remote remote, want behaviour) {
 		t.Errorf("packets arrive from %q, want %q", got, want)
 	}
 
+	// Sending to one port of the second address opens the filter for its other port, unless
+	// the NAT compares ports. That is how a peer behind a symmetric NAT gets through.
+	inside.seenBy(t, remote.otherAddress)
+	remote.otherBoth.send(t, external, "opened")
+	_, _, opened := inside.receive(t, 200*time.Millisecond)
+	if want := want.filtering != netlab.AddressAndPortDependent; opened != want {
+		t.Errorf("sending to an address opens the filter for its other port: %t, want %t", opened, want)
+	}
+
 	// Hole punching depends on this: a packet that arrived too early must not have changed
 	// how the NAT treats the answer.
 	for name, other := range remote.others() {
@@ -306,26 +315,45 @@ func TestNATKeepsHostsApart(t *testing.T) {
 	}
 }
 
-// TestExternalPortsAreUnique crowds many hosts' worth of sockets into few ports. For an
-// internal port from 600 to 1023, the kernel picks an external one in the same range, so
-// some of its picks are certain to belong to another socket already.
+// TestExternalPortsAreUnique crowds many flows into few ports. For an internal port from
+// 600 to 1023, the kernel picks an external one in the same range, so it is all but certain
+// to pick some that are in use.
 func TestExternalPortsAreUnique(t *testing.T) {
 	t.Parallel()
-	internet := netlab.NewInternet(t)
-	remote := newRemote(t, internet)
-	router := internet.Router(t, netlab.NAT{})
-	owner := map[netip.AddrPort]netip.AddrPort{}
-	for _, public := range []socket{remote.contacted, remote.otherAddress} {
-		host := router.LAN.Host(t)
-		for port := range uint16(75) {
-			inside := listen(t, host, netip.AddrPortFrom(host.IP, 600+port))
-			external := inside.retry(t, public)
-			if other, taken := owner[external]; taken {
-				t.Fatalf("%s and %s share %s", inside.addr, other, external)
+	t.Run("two hosts", func(t *testing.T) {
+		t.Parallel()
+		internet := netlab.NewInternet(t)
+		remote := newRemote(t, internet)
+		router := internet.Router(t, netlab.NAT{})
+		owner := map[netip.AddrPort]netip.AddrPort{}
+		for _, public := range []socket{remote.contacted, remote.otherAddress} {
+			host := router.LAN.Host(t)
+			for port := range uint16(75) {
+				inside := listen(t, host, netip.AddrPortFrom(host.IP, 600+port))
+				external := inside.retry(t, public)
+				if other, taken := owner[external]; taken {
+					t.Fatalf("%s and %s share %s", inside.addr, other, external)
+				}
+				owner[external] = inside.addr
 			}
-			owner[external] = inside.addr
 		}
-	}
+	})
+	t.Run("symmetric", func(t *testing.T) {
+		t.Parallel()
+		internet := netlab.NewInternet(t)
+		public := internet.Host(t)
+		host := internet.Join(t, netlab.Symmetric)
+		inside := listen(t, host, netip.AddrPortFrom(host.IP, 600))
+		destination := map[netip.AddrPort]netip.AddrPort{}
+		for range 100 {
+			outside := anyPort(t, public)
+			external := inside.retry(t, outside)
+			if other, taken := destination[external]; taken {
+				t.Fatalf("%s and %s both see %s", outside.addr, other, external)
+			}
+			destination[external] = outside.addr
+		}
+	})
 }
 
 // TestFirstPacketsAtOnce sends to four destinations from one new socket at the same
@@ -355,7 +383,9 @@ func TestFirstPacketsAtOnce(t *testing.T) {
 			group.Go(func() {
 				defer conn.Close()
 				<-start
-				conn.WriteTo([]byte("first"), net.UDPAddrFromAddrPort(public.addr))
+				if _, err := conn.WriteTo([]byte("first"), net.UDPAddrFromAddrPort(public.addr)); err != nil {
+					t.Error(err)
+				}
 			})
 		}
 		close(start)
@@ -366,6 +396,59 @@ func TestFirstPacketsAtOnce(t *testing.T) {
 				t.Fatalf("%s is seen as both %s and %s", inside.addr, external, seen)
 			}
 		}
+	}
+}
+
+// TestCrossingPackets has both sides send at the same moment, as hole punching does. The
+// packets meet in the router. Either may be lost, but one that arrives must show its real
+// sender, and so must all that follow.
+func TestCrossingPackets(t *testing.T) {
+	t.Parallel()
+	for _, access := range []netlab.Access{netlab.FullCone, netlab.AddressRestricted} {
+		t.Run(string(access), func(t *testing.T) {
+			t.Parallel()
+			internet := netlab.NewInternet(t)
+			remote := newRemote(t, internet)
+			host := internet.Join(t, access)
+			outside := remote.otherPort
+			for round := range 2000 {
+				inside := anyPort(t, host)
+				external := inside.retry(t, remote.contacted)
+
+				// They have to meet within microseconds, and one may have the longer way. So
+				// try different head starts, and don't sleep, which isn't precise enough.
+				start := time.Now().Add(100 * time.Microsecond)
+				headStart := time.Duration(round%61-30) * time.Microsecond
+				var group sync.WaitGroup
+				group.Go(func() {
+					for time.Now().Before(start) {
+					}
+					inside.WriteToUDPAddrPort([]byte("out"), outside.addr)
+				})
+				group.Go(func() {
+					for time.Now().Before(start.Add(headStart)) {
+					}
+					outside.WriteToUDPAddrPort([]byte("in"), external)
+				})
+				group.Wait()
+
+				if seen := inside.retry(t, outside); seen != external {
+					t.Fatalf("%s is seen as both %s and %s", inside.addr, external, seen)
+				}
+				outside.send(t, external, "last")
+				for message := ""; message != "last"; {
+					var from netip.AddrPort
+					var ok bool
+					if message, from, ok = inside.receive(t, 5*time.Second); !ok {
+						t.Fatalf("%s can't reach %s", outside.addr, external)
+					}
+					if from != outside.addr {
+						t.Fatalf("%q from %s seems to come from %s", message, outside.addr, from)
+					}
+				}
+				inside.Close()
+			}
+		})
 	}
 }
 
@@ -412,8 +495,7 @@ func TestMappingTimeout(t *testing.T) {
 			}
 
 			time.Sleep(timeout + time.Second)
-			// The first sender would profit from the kernel's record of the flow, the
-			// second only from the maps.
+			// Neither the maps nor the kernel's records of these flows may let them through.
 			remote.otherBoth.send(t, external, "too late")
 			remote.otherPort.send(t, external, "too late")
 			if message, _, ok := inside.receive(t, 200*time.Millisecond); ok {
