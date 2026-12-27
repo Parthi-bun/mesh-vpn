@@ -22,10 +22,12 @@ import (
 	"meshvpn/internal/signed"
 )
 
-// Admin is an administrator. All changes are stored in a file at once.
+// Admin is an administrator. All changes are stored in a file at once. Until Close is
+// called, no other process can open that file, so decisions can't overwrite each other.
 type Admin struct {
-	path  string
-	state state
+	path   string
+	state  state
+	unlock func()
 }
 
 type state struct {
@@ -49,22 +51,44 @@ func Create(path string, network netip.Prefix) (*Admin, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
+	unlock, err := lock(path)
+	if err != nil {
+		return nil, err
+	}
 	key := signed.GenerateKey()
-	a := &Admin{path: path, state: state{Key: key[:], Network: network.Masked()}}
-	return a, a.save()
+	a := &Admin{path: path, state: state{Key: key[:], Network: network.Masked()}, unlock: unlock}
+	if err := a.save(); err != nil {
+		a.Close()
+		return nil, err
+	}
+	return a, nil
 }
 
 // Open reads an administrator from a file.
 func Open(path string) (*Admin, error) {
-	a := &Admin{path: path}
-	if err := jsonfile.Read(path, &a.state); err != nil {
+	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	if len(a.state.Key) != signed.KeySize {
-		return nil, fmt.Errorf("%s is damaged", path)
+	unlock, err := lock(path)
+	if err != nil {
+		return nil, err
+	}
+	a := &Admin{path: path, unlock: unlock}
+	err = jsonfile.Read(path, &a.state)
+	if err == nil && len(a.state.Key) != signed.KeySize {
+		err = fmt.Errorf("%s is damaged", path)
+	}
+	if err != nil {
+		a.Close()
+		return nil, err
 	}
 	return a, nil
 }
+
+func lock(path string) (unlock func(), err error) { return jsonfile.Lock(path + ".lock") }
+
+// Close lets others open the file.
+func (a *Admin) Close() { a.unlock() }
 
 func (a *Admin) save() error { return jsonfile.Write(a.path, a.state) }
 
@@ -85,13 +109,11 @@ func (a *Admin) client() (*control.Client, error) {
 // Connect sets the server. To check that it works for this administrator, Connect sends it
 // the policy.
 func (a *Admin) Connect(ctx context.Context, server control.Server) error {
-	previous := a.state.Server
-	a.state.Server = &server
-	if err := a.publish(ctx, a.state.Policy); err != nil {
-		a.state.Server = previous
+	if err := a.publishTo(ctx, control.NewClient(server), a.state.Policy); err != nil {
 		return err
 	}
-	return nil
+	a.state.Server = &server
+	return a.save()
 }
 
 // Invite allows one node to join within a certain time. The node gets the lowest address
@@ -167,7 +189,10 @@ func (a *Admin) Revoke(ctx context.Context, name string) error {
 		return fmt.Errorf("there is no member or invite with the name %q", name)
 	}
 	p := a.state.Policy
-	p.Revoked = append(slices.Clone(p.Revoked), a.state.Invites[i].ID)
+	// It is already there if an earlier attempt has failed.
+	if id := a.state.Invites[i].ID; !slices.Contains(p.Revoked, id) {
+		p.Revoked = append(slices.Clone(p.Revoked), id)
+	}
 	if err := a.publish(ctx, p); err != nil {
 		return err
 	}
@@ -175,17 +200,25 @@ func (a *Admin) Revoke(ctx context.Context, name string) error {
 	return a.save()
 }
 
-// publish signs a policy with a new version and puts it in force. The version is the
-// current time, so if it is unclear whether an attempt has reached the server, the next one
-// is still newer.
+// publish signs a policy with a new version and puts it in force.
 func (a *Admin) publish(ctx context.Context, p policy.Policy) error {
 	client, err := a.client()
 	if err != nil {
 		return err
 	}
+	return a.publishTo(ctx, client, p)
+}
+
+func (a *Admin) publishTo(ctx context.Context, client *control.Client, p policy.Policy) error {
 	p.Version = max(a.state.Policy.Version+1, uint64(time.Now().Unix()))
 	document, err := policy.Sign(a.key(), p)
 	if err != nil {
+		return err
+	}
+	// An attempt that seems to fail may still have reached the server. The next policy has
+	// to be newer than this one, and mustn't let anyone back in whom this one has removed.
+	a.state.Policy.Version, a.state.Policy.Revoked = p.Version, p.Revoked
+	if err := a.save(); err != nil {
 		return err
 	}
 	if err := client.SetPolicy(ctx, document); err != nil {

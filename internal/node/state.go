@@ -7,8 +7,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"golang.org/x/sys/unix"
-
 	"meshvpn/internal/control"
 	"meshvpn/internal/jsonfile"
 	"meshvpn/internal/membership"
@@ -122,18 +120,9 @@ func readIdentity(dir string) (identity, error) {
 }
 
 // lock makes sure that only one process uses a state directory, which is created if needed.
-// The system releases the lock when the process ends, however that happens.
 func lock(dir string) (unlock func(), err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(filepath.Join(dir, lockFile), os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		file.Close()
-		return nil, fmt.Errorf("%s is in use by another process: %w", dir, err)
-	}
-	return func() { file.Close() }, nil
+	return jsonfile.Lock(filepath.Join(dir, lockFile))
 }

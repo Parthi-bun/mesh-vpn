@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -132,6 +133,7 @@ func TestRevoke(t *testing.T) {
 	}
 
 	// The record has to survive on disk. The rules must not forget who was revoked.
+	a.Close()
 	a, err := Open(a.path)
 	if err != nil {
 		t.Fatal(err)
@@ -173,6 +175,63 @@ func TestUnconfirmedInvite(t *testing.T) {
 		t.Errorf("revoking an invite that the server never got: %v", err)
 	}
 	a.mustInvite(t, "laptop")
+}
+
+// TestUnconfirmedRevocation loses contact with the server while removing a member. The
+// server may have heard of it, so the next policy has to remove the member as well.
+func TestUnconfirmedRevocation(t *testing.T) {
+	a := create(t, "10.90.0.0/16")
+	server, stop := startServer(t, a)
+	if err := a.Connect(t.Context(), server); err != nil {
+		t.Fatal(err)
+	}
+	stolen := a.mustInvite(t, "laptop")
+	before := a.state.Policy.Version
+	stop()
+	if err := a.Revoke(t.Context(), "laptop"); err == nil {
+		t.Fatal("Revoke() succeeded without a server")
+	}
+	a.Close()
+
+	a, err := Open(a.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempted := a.state.Policy.Version
+	if attempted <= before {
+		t.Errorf("the version is still %d, which the server may have seen", attempted)
+	}
+	replacement, _ := startServer(t, a)
+	if err := a.Connect(t.Context(), replacement); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetRules(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	removed := []membership.ID{stolen.Invite.Public()}
+	if p := a.state.Policy; p.Version <= attempted || !slices.Equal(p.Revoked, removed) {
+		t.Errorf("the next policy is %+v", p)
+	}
+	if err := a.Revoke(t.Context(), "laptop"); err != nil {
+		t.Errorf("repeating the revocation: %v", err)
+	}
+	if p := a.state.Policy; !slices.Equal(p.Revoked, removed) {
+		t.Errorf("policy after two attempts: %+v", p)
+	}
+}
+
+// TestOneAtATime keeps two commands from overwriting each other's decisions.
+func TestOneAtATime(t *testing.T) {
+	a := create(t, "10.90.0.0/16")
+	if _, err := Open(a.path); err == nil {
+		t.Fatal("two processes can change the same mesh at once")
+	}
+	a.Close()
+	again, err := Open(a.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again.Close()
 }
 
 func TestConnectToAnotherMesh(t *testing.T) {

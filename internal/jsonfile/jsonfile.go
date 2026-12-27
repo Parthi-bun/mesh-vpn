@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"golang.org/x/sys/unix"
 )
 
 // Read decodes a file. If it doesn't exist, the error matches [os.ErrNotExist].
@@ -37,4 +39,19 @@ func Write(path string, value any) error {
 		return errors.Join(err, os.Remove(file.Name()))
 	}
 	return os.Rename(file.Name(), path)
+}
+
+// Lock makes sure that only one process at a time works with some files. The lock is a file
+// of its own, because Write replaces the others. If another process has it, Lock fails at
+// once. The system releases the lock when the process ends, however that happens.
+func Lock(path string) (unlock func(), err error) {
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		file.Close()
+		return nil, fmt.Errorf("%s is in use by another process: %w", path, err)
+	}
+	return func() { file.Close() }, nil
 }

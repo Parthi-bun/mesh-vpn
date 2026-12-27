@@ -49,6 +49,7 @@ func adminInit(_ context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer a.Close()
 	fmt.Printf("%v\n", a.PublicKey())
 	fmt.Fprintf(os.Stderr, "\nThis is the administrator's public key. The coordination server needs it:\n"+
 		"  mesh-control -admin %v -host NAME:PORT\n"+
@@ -62,6 +63,7 @@ func adminConnect(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer a.Close()
 	var server control.Server
 	if err := server.UnmarshalText([]byte(flags.Arg(0))); err != nil {
 		return fmt.Errorf("server address: %w", err)
@@ -81,6 +83,7 @@ func adminInvite(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer a.Close()
 	key, err := a.Invite(ctx, flags.Arg(0), tags, *valid)
 	if err != nil {
 		return err
@@ -97,6 +100,7 @@ func adminPolicy(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer a.Close()
 	file, err := os.Open(flags.Arg(0))
 	if err != nil {
 		return err
@@ -118,5 +122,6 @@ func adminRevoke(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer a.Close()
 	return a.Revoke(ctx, flags.Arg(0))
 }
