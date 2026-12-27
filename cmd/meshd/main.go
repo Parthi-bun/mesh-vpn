@@ -1,12 +1,16 @@
-// Command meshd runs a WireGuard tunnel in user space.
+// Command meshd runs a WireGuard tunnel in user space until it is interrupted.
 //
-// It creates a TUN device, brings it up, and carries packets until it is
-// interrupted. Assigning addresses and routes to the device is up to the caller:
+// As a member of a mesh it needs nothing but the directory with its state. "meshctl up"
+// creates that directory and starts meshd:
 //
-//	meshd -interface mesh0 -config mesh0.conf &
+//	meshd -state /var/lib/meshvpn
+//
+// It can also be used without a mesh, like any other WireGuard implementation. Then the
+// peers come from a file in the format of "wg setconf", and assigning addresses and routes
+// is up to the caller:
+//
+//	meshd -config mesh0.conf &
 //	ip address add 10.0.0.1/24 dev mesh0
-//
-// The configuration file has the format of "wg setconf".
 package main
 
 import (
@@ -16,12 +20,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"meshvpn/internal/config"
 	"meshvpn/internal/device"
+	"meshvpn/internal/node"
 	"meshvpn/internal/tun"
 )
 
@@ -44,7 +50,8 @@ func main() {
 func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("meshd", flag.ContinueOnError)
 	name := flags.String("interface", "mesh0", "`name` of the TUN device to create")
-	path := flags.String("config", "", "`file` with the keys and peers (required)")
+	state := flags.String("state", "", "`directory` with the state of a member of a mesh")
+	path := flags.String("config", "", "`file` with keys and peers, to run without a mesh")
 	mtu := flags.Int("mtu", defaultMTU, "largest packet, in `bytes`, that enters the tunnel")
 	var level slog.Level
 	flags.TextVar(&level, "log-level", slog.LevelInfo, "least important `level` to log: debug, info, warn or error")
@@ -54,12 +61,26 @@ func run(ctx context.Context, args []string) error {
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
-	if *path == "" {
-		return errors.New("-config is required")
+	if (*state == "") == (*path == "") {
+		return errors.New("either -state or -config is required")
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	if *path != "" {
+		return runAlone(ctx, *name, *path, *mtu, log)
+	}
+	return node.Run(ctx, node.Config{
+		Dir: *state,
+		MTU: *mtu,
+		OpenTUN: func(address netip.Prefix) (device.TUN, error) {
+			return tun.Create(*name, *mtu, address)
+		},
+		Log: log,
+	})
+}
 
-	settings, err := readConfig(*path)
+// runAlone runs a tunnel without a mesh.
+func runAlone(ctx context.Context, name, path string, mtu int, log *slog.Logger) error {
+	settings, err := readConfig(path)
 	if err != nil {
 		return err
 	}
@@ -68,20 +89,20 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	tunnel, err := tun.Create(*name, *mtu)
+	tunnel, err := tun.Create(name, mtu, netip.Prefix{})
 	if err != nil {
 		return errors.Join(err, conn.Close())
 	}
-	node, err := device.New(device.Config{
+	d, err := device.New(device.Config{
 		PrivateKey: settings.PrivateKey,
 		Peers:      settings.Peers,
-		MTU:        *mtu,
+		MTU:        mtu,
 	}, tunnel, conn, log)
 	if err != nil {
 		return errors.Join(err, tunnel.Close(), conn.Close())
 	}
-	log.Info("tunnel is up", "interface", *name, "listen", conn.LocalAddr(), "mtu", *mtu, "peers", len(settings.Peers))
-	return node.Run(ctx)
+	log.Info("tunnel is up", "interface", name, "listen", conn.LocalAddr(), "mtu", mtu, "peers", len(settings.Peers))
+	return d.Run(ctx)
 }
 
 func readConfig(path string) (*config.Config, error) {

@@ -14,7 +14,6 @@
 package membership
 
 import (
-	"errors"
 	"fmt"
 	"net/netip"
 	"regexp"
@@ -135,62 +134,75 @@ func (m Membership) Verify(admin signed.PublicKey) (Member, error) {
 	return Member{ID: invite.ID, Name: invite.Name, Address: invite.Address, Tags: invite.Tags, PublicKey: c.PublicKey}, nil
 }
 
-// Roster is the list of members that a node accepts. It remembers everyone it has seen,
-// so a server can't replace a member by hiding the original.
+// Roster is what a node knows about the members of its mesh. Whoever has been accepted
+// stays until the administrator revokes them. A server can therefore neither replace nor
+// remove a member.
 type Roster struct {
-	admin signed.PublicKey
-	known []Member
+	admin   signed.PublicKey
+	entries []entry
+	revoked []ID
 }
 
-// NewRoster returns a roster for the mesh of an administrator.
+type entry struct {
+	member Member
+	proof  Membership
+}
+
+// NewRoster returns an empty roster for the mesh of an administrator.
 func NewRoster(admin signed.PublicKey) *Roster { return &Roster{admin: admin} }
 
-var errRevoked = errors.New("has been removed by the administrator")
-
-// Update checks the memberships that a server has presented and returns the valid ones.
-// The errors say what was wrong with the others.
-//
-// An invite is good for one node. If a second one claims the same invite, or anything else
-// that has to be unique, the first that this roster has seen wins. Revoked members are
-// forgotten, which frees their name and address.
-func (r *Roster) Update(memberships []Membership, revoked []ID) (members []Member, rejected []error) {
-	r.known = slices.DeleteFunc(r.known, func(m Member) bool { return slices.Contains(revoked, m.ID) })
-	for _, membership := range memberships {
-		member, err := membership.Verify(r.admin)
-		if err == nil {
-			err = r.admit(member, revoked)
-		}
-		if err != nil {
-			rejected = append(rejected, err)
-			continue
-		}
-		if !slices.ContainsFunc(members, func(m Member) bool { return m.ID == member.ID }) {
-			members = append(members, member)
+// Add checks a membership and accepts it, unless it contradicts one that has been accepted
+// before. An invite is good for one node, so if two claim the same one, the first wins.
+// Adding a member again changes nothing.
+func (r *Roster) Add(proof Membership) (Member, error) {
+	member, err := proof.Verify(r.admin)
+	if err != nil {
+		return Member{}, err
+	}
+	if slices.Contains(r.revoked, member.ID) {
+		return Member{}, fmt.Errorf("%s: has been removed by the administrator", member.Name)
+	}
+	for _, e := range r.entries {
+		known := e.member
+		switch {
+		case known.ID == member.ID && known.PublicKey == member.PublicKey:
+			return known, nil
+		case known.ID == member.ID:
+			return Member{}, fmt.Errorf("%s: its invite has already been used by another node", member.Name)
+		case known.PublicKey == member.PublicKey:
+			return Member{}, fmt.Errorf("%s: has the same key as %s", member.Name, known.Name)
+		case known.Name == member.Name:
+			return Member{}, fmt.Errorf("%s: another member already has this name", member.Name)
+		case known.Address.Addr() == member.Address.Addr():
+			return Member{}, fmt.Errorf("%s: has the same address as %s", member.Name, known.Name)
 		}
 	}
-	return members, rejected
+	r.entries = append(r.entries, entry{member, proof})
+	return member, nil
 }
 
-// admit adds a member to those known, unless it contradicts one of them.
-func (r *Roster) admit(member Member, revoked []ID) error {
-	if slices.Contains(revoked, member.ID) {
-		return fmt.Errorf("%s: %w", member.Name, errRevoked)
+// SetRevoked replaces the list of revoked members. They are forgotten, which frees their
+// names and addresses, and not accepted again.
+func (r *Roster) SetRevoked(revoked []ID) {
+	r.revoked = revoked
+	r.entries = slices.DeleteFunc(r.entries, func(e entry) bool { return slices.Contains(revoked, e.member.ID) })
+}
+
+// Members returns everyone who has been accepted, in the order in which they were added.
+func (r *Roster) Members() []Member {
+	members := make([]Member, len(r.entries))
+	for i, e := range r.entries {
+		members[i] = e.member
 	}
-	for _, other := range r.known {
-		if other.ID == member.ID && other.PublicKey == member.PublicKey {
-			return nil
-		}
-		switch {
-		case other.ID == member.ID:
-			return fmt.Errorf("%s: its invite has already been used by another node", member.Name)
-		case other.PublicKey == member.PublicKey:
-			return fmt.Errorf("%s: has the same key as %s", member.Name, other.Name)
-		case other.Name == member.Name:
-			return fmt.Errorf("%s: another member already has this name", member.Name)
-		case other.Address.Addr() == member.Address.Addr():
-			return fmt.Errorf("%s: has the same address as %s", member.Name, other.Name)
-		}
+	return members
+}
+
+// Proofs returns the memberships of all members, in the same order. Adding them to a new
+// roster restores this one.
+func (r *Roster) Proofs() []Membership {
+	proofs := make([]Membership, len(r.entries))
+	for i, e := range r.entries {
+		proofs[i] = e.proof
 	}
-	r.known = append(r.known, member)
-	return nil
+	return proofs
 }

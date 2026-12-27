@@ -64,7 +64,7 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	defer conn.Close()
-	device, err := tun.Create(*name, *mtu)
+	device, err := tun.Create(*name, *mtu, netip.Prefix{})
 	if err != nil {
 		return err
 	}

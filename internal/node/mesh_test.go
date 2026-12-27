@@ -1,0 +1,477 @@
+package node
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"meshvpn/internal/control"
+	"meshvpn/internal/coordinator"
+	"meshvpn/internal/device"
+	"meshvpn/internal/membership"
+	"meshvpn/internal/policy"
+	"meshvpn/internal/signed"
+)
+
+// patience is how long tests wait for something that should happen, and calm how long they
+// watch that something doesn't.
+const (
+	patience = 10 * time.Second
+	calm     = 300 * time.Millisecond
+)
+
+// mesh is a mesh whose members all run in this process. Only their network interfaces are
+// not real.
+type mesh struct {
+	*testing.T
+	admin       signed.PrivateKey
+	coordinator *coordinator.Coordinator
+	certificate tls.Certificate
+	server      control.Server
+	stopServer  func()
+}
+
+func newMesh(t *testing.T) *mesh {
+	t.Helper()
+	m := &mesh{T: t, admin: signed.GenerateKey()}
+	dir := t.TempDir()
+	var err error
+	m.coordinator, err = coordinator.Open(t.Context(), filepath.Join(dir, "mesh.db"), m.admin.Public(), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.coordinator.Close() })
+	m.certificate, m.server.Fingerprint, err = coordinator.LoadCertificate(filepath.Join(dir, "key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.server.Host = "127.0.0.1:0"
+	m.serve(m.coordinator.Handler())
+	return m
+}
+
+// serve starts a server with the address and key that the nodes know. What it does is up
+// to the handler.
+func (m *mesh) serve(handler http.Handler) {
+	m.Helper()
+	listener, err := net.Listen("tcp", m.server.Host)
+	if err != nil {
+		m.Fatal(err)
+	}
+	m.server.Host = listener.Addr().String()
+	server := &http.Server{
+		Handler:   handler,
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{m.certificate}},
+		ErrorLog:  slog.NewLogLogger(slog.DiscardHandler, slog.LevelError),
+	}
+	var serving sync.WaitGroup
+	serving.Go(func() { server.ServeTLS(listener, "", "") })
+	m.stopServer = sync.OnceFunc(func() {
+		server.Close()
+		serving.Wait()
+	})
+	m.Cleanup(m.stopServer)
+}
+
+func (m *mesh) client() *control.Client { return control.NewClient(m.server) }
+
+func (m *mesh) setPolicy(p policy.Policy) signed.Document {
+	m.Helper()
+	document, err := policy.Sign(m.admin, p)
+	if err != nil {
+		m.Fatal(err)
+	}
+	if err := m.client().SetPolicy(m.Context(), document); err != nil {
+		m.Fatal(err)
+	}
+	return document
+}
+
+func (m *mesh) invite(name, address string) control.JoinKey {
+	m.Helper()
+	document, key, err := membership.SignInvite(m.admin, membership.Invite{
+		Name: name, Address: netip.MustParsePrefix(address), Expires: time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		m.Fatal(err)
+	}
+	if err := m.client().AddInvite(m.Context(), document); err != nil {
+		m.Fatal(err)
+	}
+	return control.JoinKey{Server: m.server, Admin: m.admin.Public(), Invite: key}
+}
+
+// testNode is a member of the mesh, seen from the applications on it.
+type testNode struct {
+	*testing.T
+	dir     string
+	address netip.Addr
+	tun     *fakeTUN
+	stop    func()
+}
+
+// newDir returns a directory whose path is short enough for a socket.
+func newDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
+// join adds a node to the mesh and starts it.
+func (m *mesh) join(name, address string) *testNode {
+	m.Helper()
+	n := &testNode{T: m.T, dir: newDir(m.T), address: netip.MustParsePrefix(address).Addr()}
+	if err := Join(m.Context(), n.dir, m.invite(name, address)); err != nil {
+		m.Fatal(err)
+	}
+	n.start()
+	return n
+}
+
+// start runs the node until stop is called, or the test ends.
+func (n *testNode) start() {
+	n.Helper()
+	n.tun = newFakeTUN()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, Config{
+			Dir:     n.dir,
+			MTU:     1420,
+			OpenTUN: func(netip.Prefix) (device.TUN, error) { return n.tun, nil },
+			Log:     slog.New(slog.DiscardHandler),
+		})
+	}()
+	n.stop = sync.OnceFunc(func() {
+		cancel()
+		if err := <-done; err != nil {
+			n.Errorf("Run() = %v", err)
+		}
+	})
+	n.Cleanup(n.stop)
+}
+
+// waitUntil waits for a node to reach a certain state.
+func (n *testNode) waitUntil(what string, reached func(Status) bool) {
+	n.Helper()
+	var status Status
+	var err error
+	for start := time.Now(); time.Since(start) < patience; time.Sleep(10 * time.Millisecond) {
+		if status, err = GetStatus(n.Context(), n.dir); err == nil && reached(status) {
+			return
+		}
+	}
+	n.Fatalf("waited in vain until %s. Status: %+v, error: %v", what, status, err)
+}
+
+// hasPeers requires that the node knows where its peers are, too.
+func hasPeers(count int) func(Status) bool {
+	return func(s Status) bool {
+		unreachable := func(p Peer) bool { return !p.Endpoint.IsValid() }
+		return s.Connected && len(s.Peers) == count && !slices.ContainsFunc(s.Peers, unreachable)
+	}
+}
+
+func hasPolicy(version uint64) func(Status) bool {
+	return func(s Status) bool { return s.PolicyVersion == version }
+}
+
+// send has an application send a UDP packet.
+func (n *testNode) send(to *testNode, fromPort, toPort uint16) {
+	packet := make([]byte, 28)
+	packet[0] = 0x45
+	binary.BigEndian.PutUint16(packet[2:], uint16(len(packet)))
+	packet[8], packet[9] = 64, 17
+	copy(packet[12:], n.address.AsSlice())
+	copy(packet[16:], to.address.AsSlice())
+	binary.BigEndian.PutUint16(packet[20:], fromPort)
+	binary.BigEndian.PutUint16(packet[22:], toPort)
+	binary.BigEndian.PutUint16(packet[24:], 8)
+	n.tun.outgoing <- packet
+}
+
+// receives reports whether a packet for a port arrives in time.
+func (n *testNode) receives(port uint16, timeout time.Duration) bool {
+	deadline := time.After(timeout)
+	for {
+		select {
+		case packet := <-n.tun.incoming:
+			if binary.BigEndian.Uint16(packet[22:]) == port {
+				return true
+			}
+		case <-deadline:
+			return false
+		}
+	}
+}
+
+func (n *testNode) mustReach(to *testNode, fromPort, toPort uint16) {
+	n.Helper()
+	n.send(to, fromPort, toPort)
+	if !to.receives(toPort, patience) {
+		n.Fatalf("%v can't reach port %d of %v", n.address, toPort, to.address)
+	}
+}
+
+func (n *testNode) mustNotReach(to *testNode, fromPort, toPort uint16) {
+	n.Helper()
+	n.send(to, fromPort, toPort)
+	if to.receives(toPort, calm) {
+		n.Fatalf("%v can reach port %d of %v", n.address, toPort, to.address)
+	}
+}
+
+// fakeTUN is a network interface without an operating system behind it.
+type fakeTUN struct {
+	outgoing, incoming chan []byte
+	closed             chan struct{}
+	close              func()
+}
+
+func newFakeTUN() *fakeTUN {
+	t := &fakeTUN{outgoing: make(chan []byte, 100), incoming: make(chan []byte, 100), closed: make(chan struct{})}
+	t.close = sync.OnceFunc(func() { close(t.closed) })
+	return t
+}
+
+func (t *fakeTUN) Read(b []byte) (int, error) {
+	select {
+	case packet := <-t.outgoing:
+		return copy(b, packet), nil
+	case <-t.closed:
+		return 0, os.ErrClosed
+	}
+}
+
+func (t *fakeTUN) Write(packet []byte) (int, error) {
+	select {
+	case t.incoming <- append([]byte(nil), packet...):
+		return len(packet), nil
+	case <-t.closed:
+		return 0, os.ErrClosed
+	}
+}
+
+func (t *fakeTUN) Close() error { t.close(); return nil }
+
+// allowDNS lets everyone connect to port 53 of everyone.
+var allowDNS = []policy.Rule{{From: []string{"*"}, To: []string{"*"}, Allow: []string{"udp:53"}}}
+
+func TestMesh(t *testing.T) {
+	t.Parallel()
+	m := newMesh(t)
+	laptop, phone, web := m.join("laptop", "10.90.0.1/16"), m.join("phone", "10.90.0.2/16"), m.join("web", "10.90.0.3/16")
+	nodes := []*testNode{laptop, phone, web}
+	for _, n := range nodes {
+		n.waitUntil("it knows the others", hasPeers(2))
+	}
+	laptop.mustNotReach(web, 1000, 53) // Nothing is allowed without a policy.
+
+	m.setPolicy(policy.Policy{Version: 1, Rules: allowDNS})
+	for _, n := range nodes {
+		n.waitUntil("it has the policy", hasPolicy(1))
+	}
+	for _, from := range nodes {
+		for _, to := range nodes {
+			if from != to {
+				from.mustReach(to, 1000, 53)
+				to.mustReach(from, 53, 1000) // The answer.
+				from.mustNotReach(to, 1000, 54)
+			}
+		}
+	}
+	laptop.waitUntil("it shows the tunnels", func(s Status) bool {
+		return s.Name == "laptop" && s.Peers[0].Name == "phone" && s.Peers[1].Name == "web" &&
+			s.Peers[1].Online && !s.Peers[1].LastHandshake.IsZero() && s.Peers[1].Received > 0
+	})
+}
+
+// TestPolicyChange withdraws one permission while two are in use.
+func TestPolicyChange(t *testing.T) {
+	t.Parallel()
+	m := newMesh(t)
+	laptop, web := m.join("laptop", "10.90.0.1/16"), m.join("web", "10.90.0.3/16")
+	web.waitUntil("it knows the other", hasPeers(1))
+	laptop.waitUntil("it knows the other", hasPeers(1))
+	both := []string{"udp:53", "udp:123"}
+	m.setPolicy(policy.Policy{Version: 1, Rules: []policy.Rule{{From: []string{"laptop"}, To: []string{"web"}, Allow: both}}})
+	web.waitUntil("it has the policy", hasPolicy(1))
+	laptop.mustReach(web, 1000, 53)
+	laptop.mustReach(web, 1000, 123)
+	var before Status
+	web.waitUntil("there is a tunnel", func(s Status) bool { before = s; return !s.Peers[0].LastHandshake.IsZero() })
+
+	m.setPolicy(policy.Policy{Version: 2, Rules: []policy.Rule{{From: []string{"laptop"}, To: []string{"web"}, Allow: both[:1]}}})
+	web.waitUntil("it has the new policy", hasPolicy(2))
+	laptop.mustReach(web, 1000, 53)
+	laptop.mustNotReach(web, 1000, 123)
+	web.waitUntil("the tunnel is still the same", func(s Status) bool {
+		return s.Peers[0].LastHandshake.Equal(before.Peers[0].LastHandshake)
+	})
+}
+
+// TestServerAway restarts both nodes while the server is down.
+func TestServerAway(t *testing.T) {
+	t.Parallel()
+	m := newMesh(t)
+	laptop, web := m.join("laptop", "10.90.0.1/16"), m.join("web", "10.90.0.3/16")
+	m.setPolicy(policy.Policy{Version: 1, Rules: allowDNS})
+	for _, n := range []*testNode{laptop, web} {
+		n.waitUntil("it knows everything", func(s Status) bool { return hasPeers(1)(s) && hasPolicy(1)(s) })
+	}
+	laptop.mustReach(web, 1000, 53)
+
+	m.stopServer()
+	offline := func(s Status) bool { return !s.Connected && s.Problem != "" && len(s.Peers) == 1 }
+	laptop.waitUntil("it notices", offline)
+	laptop.mustReach(web, 1000, 53)
+	for _, n := range []*testNode{laptop, web} {
+		n.stop()
+		n.start()
+		n.waitUntil("it has started without the server", offline)
+	}
+	laptop.mustReach(web, 1000, 53)
+	laptop.mustNotReach(web, 1000, 54)
+
+	m.serve(m.coordinator.Handler())
+	laptop.waitUntil("it is connected again", hasPeers(1))
+}
+
+// TestRevoked removes a stolen laptop.
+func TestRevoked(t *testing.T) {
+	t.Parallel()
+	m := newMesh(t)
+	key := m.invite("laptop", "10.90.0.1/16")
+	laptop := &testNode{T: t, dir: newDir(t), address: netip.MustParseAddr("10.90.0.1")}
+	if err := Join(t.Context(), laptop.dir, key); err != nil {
+		t.Fatal(err)
+	}
+	laptop.start()
+	web := m.join("web", "10.90.0.3/16")
+	m.setPolicy(policy.Policy{Version: 1, Rules: allowDNS})
+	web.waitUntil("it knows everything", func(s Status) bool { return hasPeers(1)(s) && hasPolicy(1)(s) })
+	laptop.waitUntil("it knows the other", hasPeers(1))
+	laptop.mustReach(web, 1000, 53)
+
+	m.setPolicy(policy.Policy{Version: 2, Rules: allowDNS, Revoked: []membership.ID{key.Invite.Public()}})
+	web.waitUntil("the laptop is gone", hasPeers(0))
+	laptop.mustNotReach(web, 1000, 53)
+	laptop.waitUntil("it is refused by the server", func(s Status) bool { return !s.Connected })
+}
+
+// TestMaliciousServer replaces the server with one that has the same key and database, and
+// tries to let a node of its own in.
+func TestMaliciousServer(t *testing.T) {
+	t.Parallel()
+	m := newMesh(t)
+	nodes := []*testNode{m.join("laptop", "10.90.0.1/16"), m.join("phone", "10.90.0.2/16"), m.join("web", "10.90.0.3/16")}
+	oldPolicy := m.setPolicy(policy.Policy{Version: 1, Rules: allowDNS})
+	m.setPolicy(policy.Policy{Version: 2, Rules: allowDNS[:0]})
+	m.setPolicy(policy.Policy{Version: 3, Rules: []policy.Rule{{From: []string{"laptop"}, To: []string{"phone"}, Allow: []string{"udp:53"}}}})
+	for _, n := range nodes {
+		n.waitUntil("it knows everything", func(s Status) bool { return hasPeers(2)(s) && hasPolicy(3)(s) })
+	}
+	m.stopServer()
+
+	// The intruder is a perfectly good node, but of a mesh that the server has made up.
+	own := newMesh(t)
+	intruder := own.join("intruder", "10.90.0.66/16")
+	intruder.waitUntil("it is running", hasPeers(0))
+	i, err := readIdentity(intruder.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownPolicy, err := policy.Sign(own.admin, policy.Policy{Version: 9, Rules: allowDNS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, lie := range map[string]signed.Document{"old policy": oldPolicy, "made-up policy": ownPolicy} {
+		m.serve(lies(control.Network{Nodes: []control.Node{{Membership: i.Membership, Online: true}}, Policy: &lie}))
+		for _, n := range nodes {
+			n.waitUntil("it has seen through the "+name, func(s Status) bool {
+				return s.Connected && len(s.Ignored) == 2 && len(s.Peers) == 2 && s.PolicyVersion == 3
+			})
+		}
+		m.stopServer()
+	}
+	// The members that the server has kept quiet about are still there.
+	nodes[0].mustReach(nodes[1], 1000, 53)
+	nodes[1].mustNotReach(nodes[0], 1000, 53)
+}
+
+// lies answers every request to watch with the same network.
+func lies(network control.Network) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewEncoder(w).Encode(network); err != nil {
+			return
+		}
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+}
+
+// TestJoinIsRepeatable loses the server's first answer.
+func TestJoinIsRepeatable(t *testing.T) {
+	t.Parallel()
+	m := newMesh(t)
+	key, dir := m.invite("laptop", "10.90.0.1/16"), newDir(t)
+	if err := Run(t.Context(), Config{Dir: dir}); !errors.Is(err, ErrNotJoined) {
+		t.Errorf("Run() before joining = %v, want ErrNotJoined", err)
+	}
+	m.stopServer()
+	m.serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m.coordinator.Handler().ServeHTTP(w, r)
+		panic(http.ErrAbortHandler) // Drops the answer, which is still in a buffer.
+	}))
+	if err := Join(t.Context(), dir, key); err == nil {
+		t.Fatal("Join() succeeded without an answer")
+	}
+	m.stopServer()
+	m.serve(m.coordinator.Handler())
+	if err := Join(t.Context(), dir, key); err != nil {
+		t.Fatalf("second attempt: %v", err)
+	}
+	if err := Join(t.Context(), dir, key); !errors.Is(err, ErrAlreadyJoined) {
+		t.Errorf("third attempt: %v, want ErrAlreadyJoined", err)
+	}
+}
+
+func TestStop(t *testing.T) {
+	t.Parallel()
+	m := newMesh(t)
+	n := m.join("laptop", "10.90.0.1/16")
+	n.waitUntil("it is running", hasPeers(0))
+	if err := Run(t.Context(), Config{Dir: n.dir}); err == nil {
+		t.Error("a second node could run in the same directory")
+	}
+	if err := Stop(t.Context(), n.dir); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-n.tun.closed:
+	default:
+		t.Error("Stop() returned before the interface was gone")
+	}
+	if _, err := GetStatus(t.Context(), n.dir); !errors.Is(err, ErrNotRunning) {
+		t.Errorf("GetStatus() error = %v, want ErrNotRunning", err)
+	}
+	if err := Stop(t.Context(), n.dir); !errors.Is(err, ErrNotRunning) {
+		t.Errorf("second Stop() error = %v, want ErrNotRunning", err)
+	}
+}

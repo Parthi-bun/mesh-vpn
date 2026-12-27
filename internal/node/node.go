@@ -1,0 +1,264 @@
+// Package node is the part of the VPN that runs on every member of a mesh. It keeps the
+// tunnel and the packet filter in line with what the administrator has decided, which it
+// hears from the coordination server.
+//
+// The server is only needed to learn about changes. Without it, the node carries on with
+// what it knows, even after a restart.
+package node
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"meshvpn/internal/control"
+	"meshvpn/internal/device"
+	"meshvpn/internal/filter"
+	"meshvpn/internal/jsonfile"
+	"meshvpn/internal/noise"
+)
+
+// After losing the server, a node waits before it tries again: longer each time, and not
+// exactly as long as others, so that they don't all come back in the same moment.
+const (
+	minRetryDelay = time.Second
+	maxRetryDelay = time.Minute
+)
+
+// Config says how to run a node.
+type Config struct {
+	// Dir contains the node's state. Join has to be called for it first.
+	Dir string
+	MTU int
+	// OpenTUN creates the network interface with the node's address.
+	OpenTUN func(address netip.Prefix) (device.TUN, error)
+	Log     *slog.Logger
+}
+
+// node is a running node.
+type node struct {
+	dir      string
+	identity identity
+	port     uint16
+	device   *device.Device
+	filter   *filter.Filter
+	log      *slog.Logger
+
+	mu        sync.Mutex
+	view      *view
+	ignored   []string // What the server last said that can't be trusted.
+	connected bool
+	problem   error // Why there is no connection to the server.
+}
+
+// Run runs a node until ctx is cancelled or somebody calls Stop, neither of which is an
+// error.
+func Run(ctx context.Context, config Config) error {
+	unlock, err := lock(config.Dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	listener, err := listenLocal(config.Dir)
+	if err != nil {
+		return err
+	}
+	n, err := start(config)
+	if err != nil {
+		return errors.Join(err, listener.Close())
+	}
+
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	var helpers sync.WaitGroup
+	helpers.Go(func() { n.followServer(ctx) })
+	helpers.Go(func() { n.serveLocal(ctx, listener, stop) })
+	err = n.device.Run(ctx)
+	stop()
+	helpers.Wait()
+	return err
+}
+
+// start restores what the node remembers, and opens the tunnel.
+func start(config Config) (*node, error) {
+	i, err := readIdentity(config.Dir)
+	if err != nil {
+		return nil, err
+	}
+	n := &node{dir: config.Dir, identity: i, log: config.Log}
+	n.view, err = newView(i.Admin, i.Membership)
+	if err != nil {
+		return nil, fmt.Errorf("own membership: %w", err)
+	}
+	var last memory
+	if err := jsonfile.Read(filepath.Join(n.dir, networkFile), &last); err != nil && !errors.Is(err, os.ErrNotExist) {
+		// The server knows all this as well.
+		n.log.Warn("starting without a memory of the mesh", "error", err)
+		last = memory{}
+	}
+	n.view.update(last.Network)
+
+	address := n.view.self.Address
+	n.filter = filter.New(address.Addr())
+	n.filter.SetPeers(n.view.permissions())
+	conn, err := listenUDP(last.ListenPort)
+	if err != nil {
+		return nil, err
+	}
+	n.port = conn.LocalAddr().(*net.UDPAddr).AddrPort().Port()
+	tunnel, err := config.OpenTUN(address)
+	if err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+	n.device, err = device.New(device.Config{
+		PrivateKey: noise.PrivateKey(i.PrivateKey),
+		Peers:      n.view.peers(),
+		MTU:        config.MTU,
+		Filter:     n.filter,
+	}, tunnel, conn, n.log)
+	if err != nil {
+		return nil, errors.Join(err, tunnel.Close(), conn.Close())
+	}
+	n.log.Info("tunnel is up", "name", n.view.self.Name, "address", address, "port", n.port, "peers", len(n.view.others()))
+	return n, n.save()
+}
+
+// listenUDP prefers the port that the node had before, which others may still use.
+func listenUDP(port uint16) (*net.UDPConn, error) {
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: int(port)})
+	if err != nil && port != 0 {
+		return net.ListenUDP("udp", nil)
+	}
+	return conn, err
+}
+
+func (n *node) save() error {
+	return jsonfile.Write(filepath.Join(n.dir, networkFile), memory{ListenPort: n.port, Network: n.view.network()})
+}
+
+// followServer keeps the node up to date until ctx is cancelled.
+func (n *node) followServer(ctx context.Context) {
+	client := control.NewClient(n.identity.Server)
+	delay := minRetryDelay
+	for {
+		err := client.Watch(ctx, control.Token(n.identity.Token), n.port, func(network control.Network) {
+			delay = minRetryDelay
+			n.update(network)
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		n.disconnected(err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay/2 + rand.N(delay/2)):
+		}
+		delay = min(2*delay, maxRetryDelay)
+	}
+}
+
+func (n *node) disconnected(err error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.log.Warn("no connection to the server", "error", err)
+	n.connected, n.problem = false, err
+}
+
+// update applies what the server says, as far as it can be trusted.
+func (n *node) update(network control.Network) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !n.connected {
+		n.log.Info("connected to the server")
+	}
+	n.connected, n.problem = true, nil
+
+	var ignored []string
+	for _, err := range n.view.update(network) {
+		ignored = append(ignored, err.Error())
+	}
+	if !slices.Equal(ignored, n.ignored) {
+		n.ignored = ignored
+		n.log.Warn("ignored a part of what the server says", "reasons", ignored)
+	}
+	// The filter goes first, so that it never lags behind a change that removes somebody.
+	n.filter.SetPeers(n.view.permissions())
+	if err := n.device.SetPeers(n.view.peers()); err != nil {
+		n.log.Error("can't update the tunnel", "error", err)
+	}
+	if err := n.save(); err != nil {
+		n.log.Error("can't remember the mesh", "error", err)
+	}
+}
+
+// Status describes a running node.
+type Status struct {
+	Name          string         `json:"name"`
+	Address       netip.Addr     `json:"address"`
+	Server        control.Server `json:"server"`
+	Connected     bool           `json:"connected"` // To the server.
+	Problem       string         `json:"problem,omitempty"`
+	PolicyVersion uint64         `json:"policyVersion"` // Zero if there is no policy.
+	// Ignored lists what the server says that can't be trusted.
+	Ignored []string `json:"ignored,omitempty"`
+	Peers   []Peer   `json:"peers"`
+}
+
+// Peer describes another member of the mesh, and the tunnel to it.
+type Peer struct {
+	Name     string         `json:"name"`
+	Address  netip.Addr     `json:"address"`
+	Tags     []string       `json:"tags,omitempty"`
+	Online   bool           `json:"online"` // According to the server.
+	Endpoint netip.AddrPort `json:"endpoint"`
+	// LastHandshake is zero if there hasn't been one.
+	LastHandshake time.Time `json:"lastHandshake"`
+	Sent          uint64    `json:"sent"`
+	Received      uint64    `json:"received"`
+}
+
+func (n *node) status() Status {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	status := Status{
+		Name:          n.view.self.Name,
+		Address:       n.view.self.Address.Addr(),
+		Server:        n.identity.Server,
+		Connected:     n.connected,
+		PolicyVersion: n.view.policy.Version,
+		Ignored:       n.ignored,
+	}
+	if n.problem != nil {
+		status.Problem = n.problem.Error()
+	}
+	tunnels := make(map[noise.PublicKey]device.PeerStatus)
+	for _, tunnel := range n.device.Peers() {
+		tunnels[tunnel.PublicKey] = tunnel
+	}
+	for _, member := range n.view.others() {
+		tunnel := tunnels[member.PublicKey]
+		status.Peers = append(status.Peers, Peer{
+			Name:          member.Name,
+			Address:       member.Address.Addr(),
+			Tags:          member.Tags,
+			Online:        n.view.seen[member.ID].online,
+			Endpoint:      tunnel.Endpoint,
+			LastHandshake: tunnel.LastHandshake,
+			Sent:          tunnel.Sent,
+			Received:      tunnel.Received,
+		})
+	}
+	slices.SortFunc(status.Peers, func(a, b Peer) int { return cmp.Compare(a.Name, b.Name) })
+	return status
+}

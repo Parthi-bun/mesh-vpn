@@ -8,6 +8,7 @@
 package control
 
 import (
+	"crypto/rand"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -39,6 +40,13 @@ type Token [32]byte
 
 // String hides the token.
 func (Token) String() string { return "(secret)" }
+
+// NewToken returns a random token.
+func NewToken() Token {
+	var token Token
+	rand.Read(token[:]) // Never fails: crypto/rand ends the program if it can't read.
+	return token
+}
 
 // JoinRequest uses an invite. The answer is a JoinResponse.
 type JoinRequest struct {

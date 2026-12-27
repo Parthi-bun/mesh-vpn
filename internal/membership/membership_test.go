@@ -102,15 +102,6 @@ func TestInvalidInvites(t *testing.T) {
 	}
 }
 
-// names returns the names of the members in a list, in order.
-func names(members []Member) string {
-	var all []string
-	for _, m := range members {
-		all = append(all, m.Name)
-	}
-	return strings.Join(all, " ")
-}
-
 func TestRoster(t *testing.T) {
 	laptop, laptopKey := join(t, invite("laptop", "10.90.0.2/16"), noise.PublicKey{1})
 	phone, _ := join(t, invite("phone", "10.90.0.3/16"), noise.PublicKey{2})
@@ -120,21 +111,43 @@ func TestRoster(t *testing.T) {
 	sameAddress, _ := join(t, invite("same-address", "10.90.0.2/16"), noise.PublicKey{6})
 
 	r := NewRoster(admin.Public())
-	update := func(want string, wantRejected int, revoked []ID, memberships ...Membership) {
+	add := func(want bool, what string, membership Membership) {
 		t.Helper()
-		members, rejected := r.Update(memberships, revoked)
-		if names(members) != want || len(rejected) != wantRejected {
-			t.Errorf("accepted %q and rejected %v, want %q and %d", names(members), rejected, want, wantRejected)
+		if _, err := r.Add(membership); (err == nil) != want {
+			t.Errorf("%s: Add() error = %v, want success %t", what, err, want)
 		}
 	}
-	update("laptop phone", 0, nil, laptop, phone)
-	update("laptop phone", 0, nil, laptop, phone, laptop)
-	update("phone laptop", 4, nil, thief, sameKey, sameName, sameAddress, phone, laptop)
-	// Hiding the original doesn't help the thief.
-	update("phone", 1, nil, thief, phone)
+	expect := func(want string) {
+		t.Helper()
+		var names []string
+		for _, m := range r.Members() {
+			names = append(names, m.Name)
+		}
+		if got := strings.Join(names, " "); got != want {
+			t.Errorf("members are %q, want %q", got, want)
+		}
+	}
+	add(true, "laptop", laptop)
+	add(true, "phone", phone)
+	add(true, "laptop again", laptop)
+	add(false, "invite used twice", thief)
+	add(false, "key used twice", sameKey)
+	add(false, "name used twice", sameName)
+	add(false, "address used twice", sameAddress)
+	expect("laptop phone")
 
-	revoked := []ID{laptopKey.Public()}
-	update("phone", 2, revoked, laptop, thief, phone)
-	// Its name and address can be given to another node now.
-	update("laptop phone", 0, revoked, sameName, phone)
+	// The same is true for a roster that has been stored in between.
+	proofs := r.Proofs()
+	r = NewRoster(admin.Public())
+	for _, proof := range proofs {
+		add(true, "stored member", proof)
+	}
+	add(false, "invite used twice, after a restart", thief)
+
+	r.SetRevoked([]ID{laptopKey.Public()})
+	expect("phone")
+	add(false, "revoked member", laptop)
+	add(false, "thief of a revoked invite", thief)
+	add(true, "new member with the name of a revoked one", sameName)
+	expect("phone laptop")
 }
