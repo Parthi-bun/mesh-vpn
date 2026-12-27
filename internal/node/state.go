@@ -40,6 +40,8 @@ func (i identity) joined() bool { return len(i.Membership.Invite.Payload) > 0 }
 type memory struct {
 	ListenPort uint16          `json:"listenPort"`
 	Network    control.Network `json:"network"`
+	// Revoked are all members that have ever been revoked, even if the policy lacks them.
+	Revoked []membership.ID `json:"revoked,omitempty"`
 }
 
 var (
@@ -105,6 +107,15 @@ func prepareIdentity(dir string, key control.JoinKey) (identity, error) {
 		Membership: membership.Membership{Claim: claim},
 	}
 	return i, jsonfile.Write(path, i)
+}
+
+// Joined reports whether this node is a member of a mesh.
+func Joined(dir string) (bool, error) {
+	_, err := readIdentity(dir)
+	if errors.Is(err, ErrNotJoined) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func readIdentity(dir string) (identity, error) {

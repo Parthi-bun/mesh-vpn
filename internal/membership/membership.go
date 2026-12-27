@@ -42,6 +42,9 @@ type Invite struct {
 	Tags    []string     `json:"tags,omitempty"`
 	// Expires is when the invite can no longer be used. Members don't expire.
 	Expires time.Time `json:"expires"`
+	// PolicyVersion is the policy that was in force when the invite was signed. The server
+	// can't give the new node an older one, which it has no other way to recognise.
+	PolicyVersion uint64 `json:"policyVersion"`
 }
 
 type claim struct {
@@ -61,6 +64,8 @@ type Member struct {
 	Address   netip.Prefix
 	Tags      []string
 	PublicKey noise.PublicKey
+	// PolicyVersion is taken from the invite.
+	PolicyVersion uint64
 }
 
 var label = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -131,7 +136,14 @@ func (m Membership) Verify(admin signed.PublicKey) (Member, error) {
 	if c.PublicKey == (noise.PublicKey{}) {
 		return Member{}, fmt.Errorf("claim of %s: has no key", invite.Name)
 	}
-	return Member{ID: invite.ID, Name: invite.Name, Address: invite.Address, Tags: invite.Tags, PublicKey: c.PublicKey}, nil
+	return Member{
+		ID:            invite.ID,
+		Name:          invite.Name,
+		Address:       invite.Address,
+		Tags:          invite.Tags,
+		PublicKey:     c.PublicKey,
+		PolicyVersion: invite.PolicyVersion,
+	}, nil
 }
 
 // Roster is what a node knows about the members of its mesh. Whoever has been accepted
@@ -181,12 +193,19 @@ func (r *Roster) Add(proof Membership) (Member, error) {
 	return member, nil
 }
 
-// SetRevoked replaces the list of revoked members. They are forgotten, which frees their
-// names and addresses, and not accepted again.
-func (r *Roster) SetRevoked(revoked []ID) {
-	r.revoked = revoked
-	r.entries = slices.DeleteFunc(r.entries, func(e entry) bool { return slices.Contains(revoked, e.member.ID) })
+// Revoke removes members, which frees their names and addresses. They are never accepted
+// again, even if a later list lacks them.
+func (r *Roster) Revoke(ids []ID) {
+	for _, id := range ids {
+		if !slices.Contains(r.revoked, id) {
+			r.revoked = append(r.revoked, id)
+		}
+	}
+	r.entries = slices.DeleteFunc(r.entries, func(e entry) bool { return slices.Contains(r.revoked, e.member.ID) })
 }
+
+// Revoked returns everyone who has been removed.
+func (r *Roster) Revoked() []ID { return slices.Clone(r.revoked) }
 
 // Members returns everyone who has been accepted, in the order in which they were added.
 func (r *Roster) Members() []Member {

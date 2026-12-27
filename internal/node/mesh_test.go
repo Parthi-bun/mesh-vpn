@@ -426,6 +426,31 @@ func lies(network control.Network) http.Handler {
 	})
 }
 
+// TestJoinChecksTheAnswer has the server answer with an invite from somebody else.
+func TestJoinChecksTheAnswer(t *testing.T) {
+	t.Parallel()
+	m := newMesh(t)
+	key := m.invite("laptop", "10.90.0.1/16")
+	m.stopServer()
+	forged, _, err := membership.SignInvite(signed.GenerateKey(), membership.Invite{Name: "laptop", Address: netip.MustParsePrefix("10.90.0.1/16")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.serve(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		json.NewEncoder(w).Encode(control.JoinResponse{Invite: forged})
+	}))
+	dir := filepath.Join(newDir(t), "state")
+	if err := Join(t.Context(), dir, key); !errors.Is(err, signed.ErrSignature) {
+		t.Errorf("Join() = %v, want %v", err, signed.ErrSignature)
+	}
+	if joined, err := Joined(dir); joined || err != nil {
+		t.Errorf("Joined() = %t, %v", joined, err)
+	}
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("others can look into the state directory: %v, %v", info.Mode(), err)
+	}
+}
+
 // TestJoinIsRepeatable loses the server's first answer.
 func TestJoinIsRepeatable(t *testing.T) {
 	t.Parallel()

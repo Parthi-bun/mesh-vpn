@@ -73,7 +73,7 @@ func (v *view) update(network control.Network) (ignored []string) {
 	return ignored
 }
 
-var errOldPolicy = errors.New("policy: older than the one in force")
+var errOldPolicy = errors.New("policy: older than one that is known to exist")
 
 // updatePolicy replaces the policy if the new one is newer. Otherwise the server could undo
 // a decision of the administrator with a policy from the past.
@@ -82,14 +82,14 @@ func (v *view) updatePolicy(document signed.Document) error {
 	if err != nil {
 		return err
 	}
-	if v.signedPolicy != nil && p.Version <= v.policy.Version {
-		if p.Version < v.policy.Version {
-			return errOldPolicy
-		}
+	if p.Version < max(v.policy.Version, v.self.PolicyVersion) {
+		return errOldPolicy
+	}
+	if v.signedPolicy != nil && p.Version == v.policy.Version {
 		return nil
 	}
 	v.policy, v.signedPolicy = p, &document
-	v.roster.SetRevoked(p.Revoked)
+	v.roster.Revoke(p.Revoked)
 	for _, id := range p.Revoked {
 		delete(v.seen, id)
 	}
@@ -133,8 +133,8 @@ func (v *view) permissions() map[noise.PublicKey]filter.Peer {
 	return permissions
 }
 
-// network returns everything in the view, in a form that update accepts.
-func (v *view) network() control.Network {
+// memory returns what restore needs to bring the view back after a restart.
+func (v *view) memory() memory {
 	network := control.Network{Policy: v.signedPolicy}
 	proofs := v.roster.Proofs()
 	for i, member := range v.roster.Members() {
@@ -143,5 +143,10 @@ func (v *view) network() control.Network {
 			Endpoint:   v.seen[member.ID].endpoint,
 		})
 	}
-	return network
+	return memory{Network: network, Revoked: v.roster.Revoked()}
+}
+
+func (v *view) restore(last memory) {
+	v.roster.Revoke(last.Revoked)
+	v.update(last.Network)
 }

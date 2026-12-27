@@ -105,7 +105,7 @@ func (c *Coordinator) refuse(w http.ResponseWriter, r *http.Request, err error) 
 		refusal = &control.Error{Status: http.StatusForbidden, Message: err.Error()}
 	case errors.Is(err, errExpired):
 		refusal = &control.Error{Status: http.StatusGone, Message: err.Error()}
-	case errors.Is(err, errTaken), errors.Is(err, errUsed), errors.Is(err, errOld):
+	case errors.Is(err, errTaken), errors.Is(err, errUsed), errors.Is(err, errOld), errors.Is(err, errForgets):
 		refusal = &control.Error{Status: http.StatusConflict, Message: err.Error()}
 	default:
 		refusal = &control.Error{Status: http.StatusInternalServerError, Message: "something went wrong on the server"}

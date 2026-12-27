@@ -115,10 +115,45 @@ func TestOldPolicy(t *testing.T) {
 	}
 	// What was stored must not forget it either.
 	restored := mustNewView(t, self)
-	restored.update(v.network())
+	restored.restore(v.memory())
 	restored.update(control.Network{Nodes: nodes, Policy: before})
 	if restored.policy.Version != 2 || len(restored.peers()) != 0 {
 		t.Errorf("after a restart: version %d with peers %v", restored.policy.Version, restored.peers())
+	}
+}
+
+// TestOldPolicyForNewNode has the server do the same to a node that has never seen a policy.
+func TestOldPolicyForNewNode(t *testing.T) {
+	document, key, err := membership.SignInvite(admin, membership.Invite{
+		Name: "web", Address: netip.MustParsePrefix("10.90.0.1/16"), PolicyVersion: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := mustNewView(t, control.Node{Membership: membership.Membership{Invite: document, Claim: claim(t, key, 1)}})
+	if ignored := v.update(control.Network{Policy: signPolicy(t, policy.Policy{Version: 1})}); len(ignored) != 1 || v.signedPolicy != nil {
+		t.Errorf("accepted a policy from before the invite, ignored %v", ignored)
+	}
+	if ignored := v.update(control.Network{Policy: signPolicy(t, policy.Policy{Version: 2})}); len(ignored) != 0 || v.policy.Version != 2 {
+		t.Errorf("refused the policy that the invite mentions: %v", ignored)
+	}
+}
+
+// TestForgottenRevocation has the administrator sign a policy that lacks a revocation.
+func TestForgottenRevocation(t *testing.T) {
+	self, _ := member(t, "web", "10.90.0.1/16", 1)
+	stolen, stolenKey := member(t, "laptop", "10.90.0.2/16", 2)
+	nodes := []control.Node{self, stolen}
+	v := mustNewView(t, self)
+	v.update(control.Network{Nodes: nodes, Policy: signPolicy(t, policy.Policy{Version: 1, Revoked: []membership.ID{stolenKey.Public()}})})
+	v.update(control.Network{Nodes: nodes, Policy: signPolicy(t, policy.Policy{Version: 2})})
+	restored := mustNewView(t, self)
+	restored.restore(v.memory())
+	restored.update(control.Network{Nodes: nodes})
+	for when, v := range map[string]*view{"at first": v, "after a restart": restored} {
+		if v.policy.Version != 2 || len(v.peers()) != 0 {
+			t.Errorf("%s: version %d with peers %v", when, v.policy.Version, v.peers())
+		}
 	}
 }
 

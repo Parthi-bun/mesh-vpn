@@ -106,7 +106,7 @@ func start(config Config) (*node, error) {
 		n.log.Warn("starting without a memory of the mesh", "error", err)
 		last = memory{}
 	}
-	n.view.update(last.Network)
+	n.view.restore(last)
 
 	address := n.view.self.Address
 	n.filter = filter.New(address.Addr())
@@ -146,7 +146,8 @@ func listenUDP(port uint16) (*net.UDPConn, error) {
 // save remembers the mesh for the next start. The node works without it, so a full disk is
 // no reason to stop.
 func (n *node) save() {
-	last := memory{ListenPort: n.port, Network: n.view.network()}
+	last := n.view.memory()
+	last.ListenPort = n.port
 	if err := jsonfile.Write(filepath.Join(n.dir, networkFile), last); err != nil {
 		n.log.Error("can't remember the mesh", "error", err)
 	}
