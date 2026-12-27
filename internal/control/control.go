@@ -8,7 +8,10 @@
 package control
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -70,9 +73,42 @@ type WatchRequest struct {
 
 // Network is the mesh as the server presents it to nodes.
 type Network struct {
-	Nodes []Node `json:"nodes"`
+	Nodes Nodes `json:"nodes"`
 	// Policy is missing until the administrator has set one.
 	Policy *signed.Document `json:"policy,omitempty"`
+}
+
+// MaxNodes is more than this protocol is made for.
+const MaxNodes = 10_000
+
+// Nodes is a list of up to MaxNodes nodes.
+type Nodes []Node
+
+// UnmarshalJSON decodes the nodes one by one, and gives up if there are too many. The size
+// of the text says little about the memory that they need: it could be a list of millions
+// of empty nodes.
+func (n *Nodes) UnmarshalJSON(text []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(text))
+	start, err := decoder.Token()
+	if start == nil || err != nil {
+		return err // Without an error, it is null.
+	}
+	if start != json.Delim('[') {
+		return errors.New("nodes: not a list")
+	}
+	var nodes Nodes
+	for decoder.More() {
+		if len(nodes) == MaxNodes {
+			return fmt.Errorf("nodes: more than %d", MaxNodes)
+		}
+		var node Node
+		if err := decoder.Decode(&node); err != nil {
+			return err
+		}
+		nodes = append(nodes, node)
+	}
+	*n = nodes
+	return nil
 }
 
 // Node is one node of the mesh.

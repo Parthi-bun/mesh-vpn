@@ -80,6 +80,15 @@ func TestImpersonation(t *testing.T) {
 	}
 }
 
+// TestNonsense has the server send the same worthless entry again and again.
+func TestNonsense(t *testing.T) {
+	self, _ := member(t, "laptop", "10.90.0.1/16", 1)
+	v := mustNewView(t, self)
+	if ignored := v.update(control.Network{Nodes: make(control.Nodes, 1000)}); len(ignored) != 1 {
+		t.Errorf("%d reasons to ignore the same thing, want 1", len(ignored))
+	}
+}
+
 // TestOldPolicy has the server bring back a policy from before a laptop was stolen, and
 // then withhold the policy altogether.
 func TestOldPolicy(t *testing.T) {

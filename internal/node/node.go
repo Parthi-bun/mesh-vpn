@@ -156,9 +156,11 @@ func (n *node) save() {
 func (n *node) followServer(ctx context.Context) {
 	client := control.NewClient(n.identity.Server)
 	delay := minRetryDelay
+	var updates pacer
 	for {
 		err := client.Watch(ctx, control.Token(n.identity.Token), n.port, func(network control.Network) {
 			delay = minRetryDelay
+			updates.wait()
 			n.update(network)
 		})
 		if ctx.Err() != nil {
@@ -190,10 +192,7 @@ func (n *node) update(network control.Network) {
 	}
 	n.connected, n.problem = true, nil
 
-	var ignored []string
-	for _, err := range n.view.update(network) {
-		ignored = append(ignored, err.Error())
-	}
+	ignored := n.view.update(network)
 	if !slices.Equal(ignored, n.ignored) {
 		n.ignored = ignored
 		n.log.Warn("ignored a part of what the server says", "reasons", ignored)
