@@ -1,9 +1,12 @@
 package control
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -61,6 +64,39 @@ func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // TestSilentServer checks that a node notices when the connection has died, but not before
 // heartbeats have failed to arrive for a while.
+// TestRedirect has the server send a client to a service in the client's own network.
+func TestRedirect(t *testing.T) {
+	service := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("the service was sent %s %s", r.Method, r.URL)
+	}))
+	defer service.Close()
+	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+		server := httptest.NewTLSServer(http.RedirectHandler(service.URL, status))
+		defer server.Close()
+		address := Server{Host: server.Listener.Addr().String(), Fingerprint: FingerprintOf(server.Certificate())}
+		err := NewClient(address).Watch(t.Context(), NewToken(), 1000, nil)
+		if refusal, ok := errors.AsType[*Error](err); !ok || refusal.Status != status {
+			t.Errorf("Watch() = %v, want a refusal with status %d", err, status)
+		}
+	}
+}
+
+func TestTooManyNodes(t *testing.T) {
+	list := func(length int) []byte { return []byte(`{"nodes":[{}` + strings.Repeat(",{}", length-1) + `]}`) }
+	var network Network
+	if err := json.Unmarshal(list(MaxNodes), &network); err != nil || len(network.Nodes) != MaxNodes {
+		t.Errorf("%d nodes: decoded %d, %v", MaxNodes, len(network.Nodes), err)
+	}
+	if err := json.Unmarshal(list(MaxNodes+1), &network); err == nil {
+		t.Errorf("%d nodes were accepted", MaxNodes+1)
+	}
+	for _, text := range []string{`{"nodes":{}}`, `{"nodes":[1]}`} {
+		if err := json.Unmarshal([]byte(text), &network); err == nil {
+			t.Errorf("%s was accepted", text)
+		}
+	}
+}
+
 func TestSilentServer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		body, server := io.Pipe()

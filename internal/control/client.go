@@ -38,7 +38,7 @@ type Client struct {
 func NewClient(server Server) *Client {
 	// This uses HTTP/1.1, which opens a new connection after every failure. HTTP/2 could
 	// go on using one that has died without a sign.
-	return &Client{server: server, http: &http.Client{Transport: &http.Transport{
+	return &Client{server: server, http: &http.Client{CheckRedirect: refuseRedirects, Transport: &http.Transport{
 		DialContext:         (&net.Dialer{Timeout: requestTimeout}).DialContext,
 		TLSHandshakeTimeout: requestTimeout,
 		TLSClientConfig: &tls.Config{
@@ -55,6 +55,10 @@ func NewClient(server Server) *Client {
 		},
 	}}}
 }
+
+// refuseRedirects makes a redirect look like any other refusal. If the client followed one,
+// a hostile server could have it send requests to other computers in the node's network.
+func refuseRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // Join uses an invite for a node. Repeating it with the same claim and token is harmless.
 func (c *Client) Join(ctx context.Context, id membership.ID, claim signed.Document, token Token) (membership.Membership, error) {

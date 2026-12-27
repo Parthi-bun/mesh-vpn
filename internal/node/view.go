@@ -3,6 +3,7 @@ package node
 import (
 	"errors"
 	"net/netip"
+	"slices"
 
 	"meshvpn/internal/control"
 	"meshvpn/internal/device"
@@ -40,11 +41,17 @@ func newView(admin signed.PublicKey, own membership.Membership) (*view, error) {
 	return v, err
 }
 
-// update takes in what the server says. It returns the reasons for ignoring parts of it.
-func (v *view) update(network control.Network) (ignored []error) {
+// update takes in what the server says. It returns the reasons for ignoring parts of it,
+// each of them once.
+func (v *view) update(network control.Network) (ignored []string) {
+	ignore := func(reason string) {
+		if !slices.Contains(ignored, reason) {
+			ignored = append(ignored, reason)
+		}
+	}
 	if network.Policy != nil {
 		if err := v.updatePolicy(*network.Policy); err != nil {
-			ignored = append(ignored, err)
+			ignore(err.Error())
 		}
 	}
 	for id, last := range v.seen {
@@ -53,7 +60,7 @@ func (v *view) update(network control.Network) (ignored []error) {
 	for _, node := range network.Nodes {
 		member, err := v.roster.Add(node.Membership)
 		if err != nil {
-			ignored = append(ignored, err)
+			ignore(err.Error())
 			continue
 		}
 		endpoint := node.Endpoint
