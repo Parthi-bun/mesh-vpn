@@ -1,6 +1,6 @@
 # mesh-vpn
 
-A VPN written in Go that speaks the [WireGuard protocol](https://www.wireguard.com/protocol/). The goal is a peer-to-peer mesh that connects devices behind NAT.
+A VPN written in Go that connects computers directly with each other. It speaks the [WireGuard protocol](https://www.wireguard.com/protocol/). A server introduces them, but it doesn't have to be trusted: nodes check for themselves who belongs to the mesh. The goal is that this also works for devices behind NAT.
 
 **This is a learning and research project. It has not been audited, so don't rely on it for your safety.**
 
@@ -12,7 +12,7 @@ A VPN written in Go that speaks the [WireGuard protocol](https://www.wireguard.c
 | Unencrypted tunnel, to show the data path | Done |
 | WireGuard protocol, tested against the kernel's implementation and `wireguard-go` | Done |
 | NAT lab with seven kinds of internet access, and a probe that recognises them | Done |
-| Coordination server | Planned |
+| Coordination server, signed membership and access rules | Done |
 | NAT traversal and relay | Planned |
 
 ## Development
@@ -51,6 +51,12 @@ Keep `-count=1`: the tests build `meshd` themselves, so Go doesn't notice when i
 lab/vm.sh run env MESHVPN_SOAK=24h go test -tags lab -count=1 -v -run TestSoak -timeout 25h ./lab
 ```
 
+They also build a whole mesh with the commands described below, and change its policy while connections are in use. To run only these tests:
+
+```bash
+lab/vm.sh run go test -tags lab -count=1 -v -run 'Members|Neighbour|PolicyChange' ./lab
+```
+
 The lab also simulates the ways in which a node can be connected to the internet: with a public address, behind five kinds of NAT, or on a network that blocks UDP. [lab/README.md](lab/README.md) shows how that works, and [docs/nat-matrix.md](docs/nat-matrix.md) predicts which pairs will be able to connect directly. To run only these tests:
 
 ```bash
@@ -65,7 +71,68 @@ lab/fuzz.sh 1m
 
 ## Using it
 
-`meshd` runs a tunnel in user space. It needs Linux and root, and reads the same file format as `wg setconf`:
+Nodes need Linux, root and the `nft` command, which most distributions include. This builds all programs into `bin`:
+
+```bash
+go build -o bin/ ./cmd/...
+```
+
+### A mesh
+
+Until NAT traversal is done, nodes have to be able to reach each other's UDP ports, as on a local network or between public addresses.
+
+**1. Create the mesh** on your own computer, which can also be a Mac. This prints a public key. The private one stays in a file there, and controls the mesh.
+
+```bash
+bin/meshctl admin init
+```
+
+**2. Start the server** on a machine that all nodes can reach. It logs an address that starts with `mesh://`.
+
+```bash
+bin/mesh-control -admin PUBLIC_KEY -host control.example.com:8443 -data ./control
+```
+
+**3. Tell your computer** about the server:
+
+```bash
+bin/meshctl admin connect mesh://control.example.com:8443/...
+```
+
+**4. Invite a node.** This prints a join key, which works once and for a day:
+
+```bash
+bin/meshctl admin invite -tag server web
+```
+
+**5. Join**, on that node. `meshctl` starts `meshd`, which should be in the same directory.
+
+```bash
+sudo bin/meshctl up JOIN_KEY
+```
+
+**6. Say what is allowed.** At first, nothing is. Rules are only needed for the side that connects, since answers are always allowed:
+
+```json
+{
+  "rules": [
+    {"from": ["*"], "to": ["*"], "allow": ["icmp"]},
+    {"from": ["laptop"], "to": ["tag:server"], "allow": ["tcp:22", "tcp:8000-8100"]}
+  ]
+}
+```
+
+```bash
+bin/meshctl admin policy policy.json
+```
+
+Now `sudo bin/meshctl status` lists the other nodes, `sudo bin/meshctl ping web` checks the connection to one, and `sudo bin/meshctl down` stops the VPN. The next `up` needs no key. If a laptop is stolen, `bin/meshctl admin revoke laptop` cuts it off.
+
+[Decision record 8](docs/decisions/0008-untrusted-server.md) explains what a compromised server can and can't do.
+
+### A single tunnel
+
+Without a mesh, `meshd` reads the same file format as `wg setconf`:
 
 ```ini
 [Interface]
@@ -79,11 +146,7 @@ Endpoint = 192.0.2.2:51820
 ```
 
 ```bash
-go build ./cmd/meshd
-```
-
-```bash
-sudo ./meshd -interface mesh0 -config mesh0.conf
+sudo bin/meshd -interface mesh0 -config mesh0.conf
 ```
 
 Then give the device its address inside the tunnel, from another terminal:
@@ -106,8 +169,9 @@ It reports how the NAT assigns ports, whose packets it accepts, and which privat
 
 ### Limits
 
-- Endpoints must be IP addresses, not host names.
-- There is no equivalent of `wg-quick`: you assign addresses and routes yourself. Routing all traffic through the tunnel (`0.0.0.0/0`) needs a separate route to the peer's endpoint, or the encrypted packets would enter the tunnel again.
+- The mesh is IPv4 only. The tunnels between nodes can use IPv6.
+- Nodes don't start by themselves after a reboot. Run `meshctl up`, or have a service manager run `meshd -state /var/lib/meshvpn`.
+- In the configuration of a single tunnel, endpoints must be IP addresses, not host names. There is no equivalent of `wg-quick`: you assign addresses and routes yourself. Routing all traffic through the tunnel (`0.0.0.0/0`) needs a separate route to the peer's endpoint, or the encrypted packets would enter the tunnel again.
 - The congestion bits (ECN) of packets inside the tunnel aren't copied to the outside.
 - Go can't guarantee that keys are erased from memory once they are dropped.
 
@@ -115,7 +179,14 @@ It reports how the NAT assigns ports, whose packets it accepts, and which privat
 
 | Package | What it does |
 |---|---|
-| `cmd/meshd` | The program: reads the configuration, opens the devices and runs the node |
+| `cmd/meshd` | The program that carries the traffic, for a mesh or a single tunnel |
+| `cmd/meshctl` | The commands for users and the administrator |
+| `cmd/mesh-control`, `internal/coordinator` | The coordination server |
+| `internal/node` | Keeps a node in line with the mesh, and remembers it |
+| `internal/membership`, `internal/policy`, `internal/signed` | What the administrator decides and signs |
+| `internal/admin` | The administrator's key and record of decisions |
+| `internal/control` | How nodes and the administrator talk to the server |
+| `internal/filter`, `internal/firewall` | Enforce the access rules |
 | `internal/device` | Sessions, timers and the path of a packet through the tunnel |
 | `internal/noise` | The handshake |
 | `internal/cookie`, `internal/ratelimit` | Protection against floods |

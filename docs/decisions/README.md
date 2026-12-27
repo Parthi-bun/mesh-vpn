@@ -9,3 +9,6 @@ Each file covers one choice that shapes the code: what was chosen, what else was
 5. [Routing with hash maps](0005-routing-with-hash-maps.md)
 6. [Differences from the kernel's timers](0006-differences-from-kernel-timers.md)
 7. [Simulated NATs from nftables maps](0007-nats-from-nftables-maps.md)
+8. [A coordination server that nodes don't trust](0008-untrusted-server.md)
+9. [JSON over one long request](0009-coordination-protocol.md)
+10. [A packet filter that checks every packet](0010-packet-filter.md)
