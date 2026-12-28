@@ -5,6 +5,9 @@
 // KEY is the public key that "meshctl admin init" prints on the administrator's computer.
 // The private one stays there. In return, the server logs its address, which the
 // administrator needs to create invites.
+//
+// The server also relays encrypted packets between nodes that can't reach each other. On the
+// UDP port with the same number, it tells nodes their public address (STUN).
 package main
 
 import (
@@ -14,6 +17,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -22,6 +26,7 @@ import (
 	"meshvpn/internal/control"
 	"meshvpn/internal/coordinator"
 	"meshvpn/internal/signed"
+	"meshvpn/internal/stun"
 )
 
 func main() {
@@ -77,6 +82,22 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return errors.Join(err, c.Close())
 	}
+	// It has the same number as the TCP port, so that nodes know it.
+	stunServer, err := stun.Listen(listener.Addr().(*net.TCPAddr).AddrPort(), netip.AddrPort{})
+	if err != nil {
+		return errors.Join(err, listener.Close(), c.Close())
+	}
 	log.Info("ready", "address", control.Server{Host: *host, Fingerprint: fingerprint})
-	return errors.Join(c.Serve(ctx, listener, certificate), c.Close())
+
+	// If one of the two fails, the other has to stop as well.
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	stunResult := make(chan error, 1)
+	go func() {
+		defer stop()
+		stunResult <- stunServer.Serve(ctx)
+	}()
+	err = c.Serve(ctx, listener, certificate)
+	stop()
+	return errors.Join(err, <-stunResult, c.Close())
 }

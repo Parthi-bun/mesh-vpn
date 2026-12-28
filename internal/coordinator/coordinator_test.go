@@ -18,6 +18,7 @@ import (
 	"meshvpn/internal/membership"
 	"meshvpn/internal/noise"
 	"meshvpn/internal/policy"
+	"meshvpn/internal/relay"
 	"meshvpn/internal/signed"
 )
 
@@ -371,6 +372,72 @@ func TestRestart(t *testing.T) {
 	}
 	updates, _ = s.watch(laptop, 1000)
 	s.expect(updates, "laptop@127.0.0.1:1000 v1")
+}
+
+// connectToRelay connects a node to the relay. It returns a function that sends a datagram,
+// a channel for those that arrive, and one that is closed when the connection ends.
+func (s *server) connectToRelay(n node) (*relay.Link, <-chan string, <-chan struct{}) {
+	s.Helper()
+	stream, err := s.client.Relay(s.Context(), n.token)
+	if err != nil {
+		s.Fatal(err)
+	}
+	link, inbox, ended := relay.NewLink(stream), make(chan string, 10), make(chan struct{})
+	go func() {
+		link.Run(s.Context(), func(_ noise.PublicKey, datagram []byte) { inbox <- string(datagram) })
+		close(ended)
+	}()
+	return link, inbox, ended
+}
+
+func TestRelay(t *testing.T) {
+	s := start(t)
+	laptop, phone := s.mustJoin("laptop", "10.90.0.2/16"), s.mustJoin("phone", "10.90.0.3/16")
+	link, _, laptopEnded := s.connectToRelay(laptop)
+	_, inbox, phoneEnded := s.connectToRelay(phone)
+	mustDeliver := func() {
+		t.Helper()
+		timeout := time.After(5 * time.Second)
+		for {
+			link.Send(phone.key, []byte("hello"))
+			select {
+			case got := <-inbox:
+				if got != "hello" {
+					t.Fatalf("received %q", got)
+				}
+				return
+			case <-time.After(20 * time.Millisecond): // The server may not be ready yet.
+			case <-timeout:
+				t.Fatal("nothing arrives")
+			}
+		}
+	}
+	mustDeliver()
+
+	// Whoever is removed loses the relay at once. Others don't notice.
+	if err := s.setPolicy(policy.Policy{Version: 1}); err != nil {
+		t.Fatal(err)
+	}
+	mustDeliver()
+	if err := s.setPolicy(policy.Policy{Version: 2, Revoked: []membership.ID{laptop.inviteKey.Public()}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-laptopEnded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a removed node is still connected to the relay")
+	}
+	_, err := s.client.Relay(t.Context(), laptop.token)
+	s.expectRefusal("a removed node", err, http.StatusForbidden)
+	_, err = s.client.Relay(t.Context(), control.NewToken())
+	s.expectRefusal("a stranger", err, http.StatusForbidden)
+	select {
+	case <-phoneEnded:
+		t.Fatal("the other node has lost the relay as well")
+	default:
+	}
+	s.stop()
+	<-phoneEnded
 }
 
 func TestWrongFingerprint(t *testing.T) {

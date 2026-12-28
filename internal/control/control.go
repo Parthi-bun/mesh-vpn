@@ -25,9 +25,13 @@ import (
 const (
 	JoinPath    = "/v1/join"
 	WatchPath   = "/v1/watch"
+	RelayPath   = "/v1/relay"   // Turns the connection into one of package relay.
 	InvitesPath = "/v1/invites" // The body is a signed invite.
 	PolicyPath  = "/v1/policy"  // The body is a signed policy.
 )
+
+// RelayProtocol is the name of the relay's protocol in the header that asks for it.
+const RelayProtocol = "meshvpn-relay"
 
 const (
 	// HeartbeatInterval is how often the server sends something to nodes that watch, so

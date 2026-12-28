@@ -71,6 +71,33 @@ func TestServerSockets(t *testing.T) {
 	}
 }
 
+// TestWildcard listens on all addresses, as the coordination server does.
+func TestWildcard(t *testing.T) {
+	s, err := Listen(netip.MustParseAddrPort("0.0.0.0:0"), netip.AddrPort{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start(t, s)
+	client := loopback(t)
+	address := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), s.Addr().Port())
+	request := Request{ID: TransactionID{1}}
+	if _, err := client.WriteToUDPAddrPort(request.Marshal(), address); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	reply := make([]byte, MaxSize)
+	n, err := client.Read(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParseResponse(reply[:n])
+	if want := (Response{ID: request.ID, Mapped: localAddr(client)}); err != nil || *got != want {
+		t.Errorf("got %+v, %v, want %+v", got, err, want)
+	}
+}
+
 func TestSingleSocket(t *testing.T) {
 	s, err := Listen(netip.MustParseAddrPort("127.0.0.1:0"), netip.AddrPort{})
 	if err != nil {

@@ -85,8 +85,7 @@ func (c *Client) Watch(ctx context.Context, token Token, listenPort uint16, upda
 	silence := time.AfterFunc(silenceTimeout, func() { cancel(errors.New("server has gone silent")) })
 	defer silence.Stop()
 
-	authorization := "Bearer " + base64.StdEncoding.EncodeToString(token[:])
-	response, err := c.send(ctx, WatchPath, authorization, WatchRequest{ListenPort: listenPort})
+	response, err := c.send(ctx, WatchPath, http.Header{"Authorization": {bearer(token)}}, WatchRequest{ListenPort: listenPort})
 	if err != nil {
 		return errors.Join(context.Cause(ctx), err)
 	}
@@ -107,11 +106,34 @@ func (c *Client) Watch(ctx context.Context, token Token, listenPort uint16, upda
 	return cmp.Or(context.Cause(ctx), lines.Err(), errors.New("server closed the connection"))
 }
 
+// Relay opens a connection to the relay, on which the node counts as the owner of its key.
+// It lasts until it is closed: ctx only limits how long it takes to open it.
+func (c *Client) Relay(ctx context.Context, token Token) (io.ReadWriteCloser, error) {
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	response, err := c.send(ctx, RelayPath, http.Header{
+		"Authorization": {bearer(token)},
+		"Connection":    {"Upgrade"},
+		"Upgrade":       {RelayProtocol},
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	stream, ok := response.Body.(io.ReadWriteCloser)
+	if !ok || response.StatusCode != http.StatusSwitchingProtocols {
+		response.Body.Close()
+		return nil, errors.New("server doesn't offer a relay")
+	}
+	return stream, nil
+}
+
+func bearer(token Token) string { return "Bearer " + base64.StdEncoding.EncodeToString(token[:]) }
+
 // do sends a request and decodes the answer, unless result is nil.
 func (c *Client) do(ctx context.Context, path string, body, result any) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	response, err := c.send(ctx, path, "", body)
+	response, err := c.send(ctx, path, http.Header{}, body)
 	if err != nil {
 		return err
 	}
@@ -123,23 +145,24 @@ func (c *Client) do(ctx context.Context, path string, body, result any) error {
 }
 
 // send sends a request. If the server refuses it, the error is an *Error.
-func (c *Client) send(ctx context.Context, path, authorization string, body any) (*http.Response, error) {
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
+func (c *Client) send(ctx context.Context, path string, header http.Header, body any) (*http.Response, error) {
+	var encoded []byte
+	if body != nil {
+		var err error
+		if encoded, err = json.Marshal(body); err != nil {
+			return nil, err
+		}
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+c.server.Host+path, bytes.NewReader(encoded))
 	if err != nil {
 		return nil, err
 	}
-	if authorization != "" {
-		request.Header.Set("Authorization", authorization)
-	}
+	request.Header = header
 	response, err := c.http.Do(request)
 	if err != nil {
 		return nil, err
 	}
-	if response.StatusCode/100 == 2 {
+	if response.StatusCode/100 == 2 || response.StatusCode == http.StatusSwitchingProtocols {
 		return response, nil
 	}
 	defer response.Body.Close()

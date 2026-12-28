@@ -14,6 +14,7 @@ import (
 	_ "modernc.org/sqlite" // Registers the driver.
 
 	"meshvpn/internal/membership"
+	"meshvpn/internal/noise"
 	"meshvpn/internal/signed"
 )
 
@@ -233,17 +234,23 @@ func requireChange(result sql.Result, otherwise error) error {
 	return nil
 }
 
+// login is a member that has identified itself with its token.
+type login struct {
+	id        membership.ID
+	name      string
+	publicKey noise.PublicKey
+}
+
 // memberByToken returns the member that a token belongs to.
-func (s *store) memberByToken(ctx context.Context, tokenHash []byte) (id membership.ID, name string, err error) {
-	var text string
-	err = s.db.QueryRowContext(ctx, `SELECT id, name FROM invites WHERE token_hash = ?`, tokenHash).Scan(&text, &name)
+func (s *store) memberByToken(ctx context.Context, tokenHash []byte) (login, error) {
+	var m login
+	var id, publicKey string
+	err := s.db.QueryRowContext(ctx, `SELECT id, name, public_key FROM invites WHERE token_hash = ?`, tokenHash).
+		Scan(&id, &m.name, &publicKey)
 	if errors.Is(err, sql.ErrNoRows) {
-		return id, "", errUnknown
+		return login{}, errUnknown
 	}
-	if err != nil {
-		return id, "", err
-	}
-	return id, name, id.UnmarshalText([]byte(text))
+	return m, errors.Join(err, m.id.UnmarshalText([]byte(id)), m.publicKey.UnmarshalText([]byte(publicKey)))
 }
 
 // member is a membership with its ID, which saves checking the signature to find it out.

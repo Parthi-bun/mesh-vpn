@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -21,6 +22,7 @@ import (
 	"meshvpn/internal/control"
 	"meshvpn/internal/membership"
 	"meshvpn/internal/policy"
+	"meshvpn/internal/relay"
 	"meshvpn/internal/signed"
 )
 
@@ -35,6 +37,7 @@ const (
 type Coordinator struct {
 	admin signed.PublicKey
 	store *store
+	relay *relay.Server
 	log   *slog.Logger
 
 	mu sync.Mutex
@@ -63,6 +66,7 @@ func Open(ctx context.Context, path string, admin signed.PublicKey, log *slog.Lo
 	return &Coordinator{
 		admin:    admin,
 		store:    store,
+		relay:    relay.NewServer(log),
 		log:      log,
 		presence: make(map[membership.ID]presence),
 		changed:  make(chan struct{}),
@@ -78,6 +82,7 @@ func (c *Coordinator) Handler() http.Handler {
 	for pattern, handle := range map[string]func(http.ResponseWriter, *http.Request) error{
 		"POST " + control.JoinPath:    c.join,
 		"POST " + control.WatchPath:   c.watch,
+		"POST " + control.RelayPath:   c.serveRelay,
 		"POST " + control.InvitesPath: c.addInvite,
 		"POST " + control.PolicyPath:  c.setPolicy,
 	} {
@@ -234,7 +239,7 @@ func (c *Coordinator) watch(w http.ResponseWriter, r *http.Request) error {
 	if err := signed.Decode(r.Body, &request); err != nil {
 		return badRequest(err)
 	}
-	id, name, err := c.store.memberByToken(r.Context(), hash)
+	member, err := c.store.memberByToken(r.Context(), hash)
 	if err != nil {
 		return err
 	}
@@ -242,10 +247,10 @@ func (c *Coordinator) watch(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	c.connected(id, r, netip.AddrPortFrom(remote.Addr().Unmap(), request.ListenPort))
-	defer c.disconnected(id, r)
-	c.log.Info("node connected", "name", name, "client", r.RemoteAddr)
-	defer c.log.Info("node disconnected", "name", name, "client", r.RemoteAddr)
+	c.connected(member.id, r, netip.AddrPortFrom(remote.Addr().Unmap(), request.ListenPort))
+	defer c.disconnected(member.id, r)
+	c.log.Info("node connected", "name", member.name, "client", r.RemoteAddr)
+	defer c.log.Info("node disconnected", "name", member.name, "client", r.RemoteAddr)
 
 	stream := http.NewResponseController(w)
 	if err := stream.SetReadDeadline(time.Time{}); err != nil {
@@ -268,7 +273,7 @@ func (c *Coordinator) watch(w http.ResponseWriter, r *http.Request) error {
 			c.log.Error("can't read the mesh", "error", err)
 			return nil // It is too late for an error status. The node will try again.
 		}
-		if _, _, err := c.store.memberByToken(r.Context(), hash); err != nil {
+		if _, err := c.store.memberByToken(r.Context(), hash); err != nil {
 			return nil // Removed in the meantime. The next attempt will say why.
 		}
 		line, err := json.Marshal(network)
@@ -287,6 +292,65 @@ func (c *Coordinator) watch(w http.ResponseWriter, r *http.Request) error {
 			case <-heartbeat.C:
 				line = nil
 			}
+		}
+	}
+}
+
+// serveRelay connects a node to the relay until the node disconnects or is removed.
+func (c *Coordinator) serveRelay(w http.ResponseWriter, r *http.Request) error {
+	hash, err := tokenHash(r)
+	if err != nil {
+		return err
+	}
+	member, err := c.store.memberByToken(r.Context(), hash)
+	if err != nil {
+		return err
+	}
+	if r.Header.Get("Upgrade") != control.RelayProtocol {
+		return badRequest(errors.New("this is only for connections to the relay"))
+	}
+	conn, buffered, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return err
+	}
+	// From here on, there is no way to report an error. The node will notice.
+	defer conn.Close()
+	response := "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + control.RelayProtocol + "\r\n\r\n"
+	if _, err := io.WriteString(conn, response); err != nil {
+		return nil
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	go func() {
+		defer cancel()
+		c.waitForRemoval(ctx, hash)
+	}()
+	// Some datagrams may have arrived together with the request.
+	stream := struct {
+		io.Reader
+		io.WriteCloser
+	}{buffered, conn}
+	err = c.relay.Serve(ctx, member.publicKey, stream)
+	c.log.Debug("relay connection ended", "name", member.name, "reason", err)
+	return nil
+}
+
+// waitForRemoval returns when a member has been removed, or when ctx is cancelled.
+func (c *Coordinator) waitForRemoval(ctx context.Context, tokenHash []byte) {
+	for {
+		c.mu.Lock()
+		changed := c.changed // Taken first, so that no change can be missed.
+		c.mu.Unlock()
+		if _, err := c.store.memberByToken(ctx, tokenHash); err != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
 		}
 	}
 }

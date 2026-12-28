@@ -27,15 +27,16 @@ const (
 )
 
 // Listen binds the server sockets. A zero alternate disables behaviour
-// discovery. In that case primary may use port zero to let the OS pick one.
+// discovery. In that case primary may be a wildcard address, and it may use
+// port zero to let the OS pick one.
 func Listen(primary, alternate netip.AddrPort) (*Server, error) {
-	if !primary.IsValid() || primary.Addr().IsUnspecified() {
-		return nil, errors.New("STUN requires a specific primary address")
+	if !primary.IsValid() {
+		return nil, errors.New("STUN requires an address to listen on")
 	}
 	addrs := []netip.AddrPort{primary}
 	if alternate != (netip.AddrPort{}) {
 		a, b := primary.Addr().Unmap(), alternate.Addr().Unmap()
-		if !b.IsValid() || b.IsUnspecified() || a.BitLen() != b.BitLen() || a == b ||
+		if a.IsUnspecified() || !b.IsValid() || b.IsUnspecified() || a.BitLen() != b.BitLen() || a == b ||
 			primary.Port() == 0 || alternate.Port() == 0 || primary.Port() == alternate.Port() {
 			return nil, errors.New("STUN discovery requires two distinct addresses of one family and two distinct nonzero ports")
 		}
@@ -115,6 +116,9 @@ func (s *Server) serve(i int) error {
 		}
 		conn := s.sockets[out]
 		reply := Response{ID: req.ID, Mapped: from, Origin: localAddr(conn), Other: other}
+		if reply.Origin.Addr().IsUnspecified() {
+			reply.Origin = netip.AddrPort{} // Only the system knows which one it picks.
+		}
 		// A failed send to one client shouldn't stop service to others.
 		conn.WriteToUDPAddrPort(reply.Marshal(), from)
 	}
