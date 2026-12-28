@@ -28,10 +28,23 @@ func TestRekeyUnderLoss(t *testing.T) {
 			for _, n := range []*node{a, b} {
 				n.Netem(t, "wan", "delay", "10ms", "3ms", "loss", "1%", "reorder", "5%", "duplicate", "0.5%")
 			}
+			start := time.Now()
 			transfer(t, a, b, transferOptions{seconds: 150, rate: "20M"})
+			a.checkRekey(t, start)
+			b.checkRekey(t, start)
 			a.checkSessions(t, "initiator", 2)
 			b.checkSessions(t, "responder", 2)
 		})
+	}
+}
+
+// checkRekey requires that the session has been replaced after about two minutes of a transfer,
+// and not just at its beginning.
+func (n *node) checkRekey(t *testing.T, start time.Time) {
+	t.Helper()
+	last := n.lastSession(t)
+	if after := last.Sub(start); after < 100*time.Second || last.After(time.Now()) {
+		t.Errorf("%s %s: the last session began %v after the start of the transfer", n.kind, n.dev, after)
 	}
 }
 
@@ -49,9 +62,11 @@ func TestSoak(t *testing.T) {
 	a.ping(t, b.v4)
 	a.Netem(t, "wan", "loss", "0.1%")
 	b.Netem(t, "wan", "loss", "0.1%")
-	// Fewer reports keep the output of a long run small. Two of them in a row without
-	// progress still reveal a pause of ten seconds.
+	// Fewer reports keep the output of a long run small.
+	start := time.Now()
 	transfer(t, a, b, transferOptions{seconds: int(d.Seconds()), interval: 5, rate: "20M"})
+	a.checkRekey(t, start)
+	b.checkRekey(t, start)
 	a.checkSessions(t, "initiator", 2)
 	b.checkSessions(t, "responder", 2)
 }

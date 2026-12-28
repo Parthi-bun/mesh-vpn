@@ -42,7 +42,7 @@ These tests use the same commands as people do, starting with `meshctl admin ini
 
 | Test | Situation |
 |---|---|
-| `TestMatrix` | Two members for each of the seven kinds of access. All 28 pairs of kinds start to talk at the same moment. No packet may get lost, and the paths that they find have to match the table in the README. |
+| `TestMatrix` | Two members for each of the seven kinds of access. All 28 pairs of kinds start to talk at the same moment. No packet may get lost, and the paths that they find have to match the table in the README, and so does the time that the packets take. |
 | `TestMembersAtHome` | Two members behind one router. They have to use their private addresses. |
 | `TestSameCarrier` | Two members with one provider, but each with a router of their own. They connect directly if the provider's NAT supports hairpinning, and use the relay if it doesn't. |
 | `TestLostDirectPath` | A router silently drops the packets of the direct path during a TCP connection, and later lets them through again. |

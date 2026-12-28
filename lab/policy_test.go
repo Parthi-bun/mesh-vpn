@@ -13,13 +13,19 @@ import (
 	"meshvpn/lab/netlab"
 )
 
-// expectLoss pings from a source address and requires that no reply arrives. Only
-// exit status 1 means that ping itself worked.
+// expectLoss pings from a source address and requires that no reply arrives.
 func (n *node) expectLoss(t *testing.T, src, dst string) {
 	t.Helper()
-	out, err := n.Try("ping", "-n", "-I", src, "-c", "3", "-i", "0.15", "-W", "1", dst)
+	mustNotPing(t, n.Namespace, "-I", src, dst)
+}
+
+// mustNotPing requires that ping gets no answer. Only exit status 1 means that ping itself
+// worked.
+func mustNotPing(t *testing.T, from *netlab.Namespace, args ...string) {
+	t.Helper()
+	out, err := from.Try(append([]string{"ping", "-n", "-c", "3", "-i", "0.15", "-W", "1"}, args...)...)
 	if err == nil {
-		t.Fatalf("ping -I %s %s: unexpected echo reply\n%s", src, dst, out)
+		t.Fatalf("ping %s: unexpected answer\n%s", strings.Join(args, " "), out)
 	}
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {

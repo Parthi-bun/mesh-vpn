@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -163,6 +164,25 @@ func (n *node) latest(t *testing.T) int64 {
 		t.Fatalf("wg show %s latest-handshakes: %q: %v", n.dev, out, err)
 	}
 	return when
+}
+
+var sessionTime = regexp.MustCompile(`(?m)^time=(\S+) .*msg="session established"`)
+
+// lastSession returns when the newest session began.
+func (n *node) lastSession(t *testing.T) time.Time {
+	t.Helper()
+	if n.kind != mesh {
+		return time.Unix(n.latest(t), 0)
+	}
+	matches := sessionTime.FindAllStringSubmatch(n.daemon.Log(t), -1)
+	if len(matches) == 0 {
+		t.Fatalf("%s: no session", n.dev)
+	}
+	last, err := time.Parse(time.RFC3339Nano, matches[len(matches)-1][1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return last
 }
 
 // checkSessions requires a finished handshake. For meshd it also checks the role and

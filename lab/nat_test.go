@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -72,10 +73,12 @@ func (s socket) receive(t *testing.T, timeout time.Duration) (message string, fr
 	return string(buffer[:n]), from, true
 }
 
+func (s socket) introduction() string { return "from " + s.addr.String() }
+
 // seenBy sends a packet to a public socket and returns the address it arrives from.
 func (s socket) seenBy(t *testing.T, public socket) netip.AddrPort {
 	t.Helper()
-	message := "from " + s.addr.String()
+	message := s.introduction()
 	s.send(t, public.addr, message)
 	got, from, ok := public.receive(t, 5*time.Second)
 	if !ok || got != message {
@@ -84,10 +87,12 @@ func (s socket) seenBy(t *testing.T, public socket) netip.AddrPort {
 	return from
 }
 
-// retry is like seenBy for packets that the router may drop.
+// retry is like seenBy for packets that the router may drop. If any other message that ends in the
+// same way has arrived before, it must have come from the same address.
 func (s socket) retry(t *testing.T, public socket) netip.AddrPort {
 	t.Helper()
-	message := "from " + s.addr.String()
+	message := s.introduction()
+	var earlier []netip.AddrPort
 	for range 20 {
 		s.send(t, public.addr, message)
 		for {
@@ -96,7 +101,15 @@ func (s socket) retry(t *testing.T, public socket) netip.AddrPort {
 				break
 			}
 			if got == message {
+				for _, other := range earlier {
+					if other != from {
+						t.Fatalf("%s is seen as both %s and %s", s.addr, other, from)
+					}
+				}
 				return from
+			}
+			if strings.HasSuffix(got, message) {
+				earlier = append(earlier, from)
 			}
 		}
 	}
@@ -383,7 +396,7 @@ func TestFirstPacketsAtOnce(t *testing.T) {
 			group.Go(func() {
 				defer conn.Close()
 				<-start
-				if _, err := conn.WriteTo([]byte("first"), net.UDPAddrFromAddrPort(public.addr)); err != nil {
+				if _, err := conn.WriteTo([]byte("first "+inside.introduction()), net.UDPAddrFromAddrPort(public.addr)); err != nil {
 					t.Error(err)
 				}
 			})
@@ -423,7 +436,7 @@ func TestCrossingPackets(t *testing.T) {
 				group.Go(func() {
 					for time.Now().Before(start) {
 					}
-					inside.WriteToUDPAddrPort([]byte("out"), outside.addr)
+					inside.WriteToUDPAddrPort([]byte("out "+inside.introduction()), outside.addr)
 				})
 				group.Go(func() {
 					for time.Now().Before(start.Add(headStart)) {

@@ -12,7 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,9 +92,9 @@ func (h *headquarters) joinFrom(t *testing.T, computer *netlab.Host, name string
 	m := &member{Host: computer, name: name, state: t.TempDir()}
 	key := meshURL.FindString(h.admin(t, "invite", append(options, name)...))
 	t.Cleanup(func() {
+		m.checkLog(t)
 		if t.Failed() {
-			log, err := os.ReadFile(filepath.Join(m.state, "meshd.log"))
-			t.Logf("log of %s (%v):\n%s", name, err, log)
+			t.Logf("log of %s:\n%s", name, m.log(t))
 			for i, router := range m.Routers() {
 				t.Logf("router %d of %s:\n%s", i+1, name, router.Mappings(t))
 			}
@@ -115,7 +117,28 @@ func (m *member) command(name string, args ...string) []string {
 
 func (m *member) ctl(t *testing.T, name string, args ...string) string {
 	t.Helper()
+	if name == "up" {
+		m.checkLog(t) // The next one replaces it.
+	}
 	return m.Run(t, m.command(name, args...)...)
+}
+
+func (m *member) log(t *testing.T) string {
+	t.Helper()
+	log, err := os.ReadFile(filepath.Join(m.state, "meshd.log"))
+	if err != nil {
+		t.Error(err)
+	}
+	return string(log)
+}
+
+// checkLog looks for reports of the race detector. Nobody sees the exit status of a meshd that
+// runs in the background.
+func (m *member) checkLog(t *testing.T) {
+	t.Helper()
+	if strings.Contains(m.log(t), "DATA RACE") {
+		t.Errorf("there is a data race in the meshd of %s", m.name)
+	}
 }
 
 func (m *member) status(t *testing.T) meshnode.Status {
@@ -154,16 +177,15 @@ func (m *member) mustConnectDirectly(t *testing.T, other *member, timeout time.D
 func (m *member) mustPing(t *testing.T, other *member) {
 	t.Helper()
 	netlab.Eventually(t, 10*time.Second, func() error {
-		_, err := m.Try(m.command("ping", "-count", "1", other.name)...)
+		// On its own, ping would wait ten seconds for an answer that was lost.
+		_, err := m.Try(append([]string{"timeout", "2"}, m.command("ping", "-count", "1", other.name)...)...)
 		return err
 	})
 }
 
 func (m *member) mustNotPing(t *testing.T, other *member) {
 	t.Helper()
-	if out, err := m.Try("ping", "-n", "-c", "2", "-i", "0.2", "-W", "1", other.ip.String()); err == nil {
-		t.Errorf("%s gets an answer from %s:\n%s", m.name, other.name, out)
-	}
+	mustNotPing(t, m.Namespace, other.ip.String())
 }
 
 const allowPing = `{"from": ["*"], "to": ["*"], "allow": ["icmp"]}`
@@ -221,13 +243,7 @@ func TestNeighbour(t *testing.T) {
 	neighbour := h.internet.Host(t)
 	neighbour.Run(t, "ping", "-n", "-c", "1", "-W", "1", web.IP.String())
 	neighbour.Run(t, "ip", "route", "add", web.ip.String(), "via", web.IP.String())
-	mustNotReach := func(when string) {
-		t.Helper()
-		if out, err := neighbour.Try("ping", "-n", "-c", "2", "-i", "0.2", "-W", "1", web.ip.String()); err == nil {
-			t.Errorf("a neighbour can reach the address in the mesh %s:\n%s", when, out)
-		}
-	}
-	mustNotReach("at first")
+	mustNotPing(t, neighbour.Namespace, web.ip.String())
 
 	// Many firewalls do this when they are reloaded.
 	web.Run(t, "nft", "flush", "ruleset")
@@ -237,7 +253,7 @@ func TestNeighbour(t *testing.T) {
 		}
 		return nil
 	})
-	mustNotReach("after its firewall was reloaded")
+	mustNotPing(t, neighbour.Namespace, web.ip.String())
 
 	// It can't pretend to be a member either.
 	socket := web.ListenUDP(t, netip.AddrPortFrom(web.IP, 9000))
@@ -248,12 +264,22 @@ func TestNeighbour(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := socket.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+	if err := socket.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	_, source, err := socket.ReadFromUDPAddrPort(make([]byte, 100))
-	if err != nil || source.Addr() != neighbour.IP {
-		t.Errorf("the first packet to arrive is from %v (%v), want %v", source, err, neighbour.IP)
+	var sources []netip.Addr
+	for {
+		_, source, err := socket.ReadFromUDPAddrPort(make([]byte, 100))
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, source.Addr())
+	}
+	if want := []netip.Addr{neighbour.IP}; !slices.Equal(sources, want) {
+		t.Errorf("packets have arrived from %v, want %v", sources, want)
 	}
 
 	web.ctl(t, "down")
@@ -268,45 +294,41 @@ func TestPolicyChange(t *testing.T) {
 	laptop, web := h.join(t, "laptop"), h.join(t, "web")
 	h.setPolicy(t, allowPing+`, {"from": ["laptop"], "to": ["web"], "allow": ["tcp:8001-8002"]}`)
 	laptop.mustPing(t, web)
-	kept, withdrawn := laptop.dialEcho(t, web, 8001), laptop.dialEcho(t, web, 8002)
-	for _, c := range []*net.TCPConn{kept, withdrawn} {
-		if err := echo(c, time.Second); err != nil {
-			t.Fatal(err)
-		}
-	}
 
-	stop := make(chan struct{})
-	result := make(chan error, 1)
-	rounds := 0
-	go func() {
-		for {
-			select {
-			case <-stop:
-				result <- nil
-				return
-			default:
+	// Each of them makes one round trip after the other. If one stops, it stays connected and
+	// keeps trying, so a permission that is still there would show.
+	var kept, withdrawn atomic.Int64
+	for port, rounds := range map[uint16]*atomic.Int64{8001: &kept, 8002: &withdrawn} {
+		connection := laptop.dialEcho(t, web, port)
+		go func() {
+			for echo(connection, 30*time.Second) == nil {
+				rounds.Add(1)
 			}
-			if err := echo(kept, time.Second); err != nil {
-				result <- err
-				return
-			}
-			rounds++
-		}
-	}()
-	time.Sleep(200 * time.Millisecond)
-	h.setPolicy(t, allowPing+`, {"from": ["laptop"], "to": ["web"], "allow": ["tcp:8001"]}`)
-	netlab.Eventually(t, 5*time.Second, func() error {
-		if echo(withdrawn, 300*time.Millisecond) == nil {
-			return errors.New("a connection still works without permission")
-		}
-		return nil
-	})
-	time.Sleep(200 * time.Millisecond)
-	close(stop)
-	if err := <-result; err != nil {
-		t.Errorf("a permitted connection was interrupted after %d rounds: %v", rounds, err)
+		}()
 	}
-	t.Logf("%d round trips on the permitted connection during the change", rounds)
+	mustContinue := func(what string, rounds *atomic.Int64) {
+		t.Helper()
+		before := rounds.Load()
+		netlab.Eventually(t, time.Second, func() error {
+			if rounds.Load() < before+10 {
+				return fmt.Errorf("the %s connection is stuck after %d round trips", what, before)
+			}
+			return nil
+		})
+	}
+	mustContinue("first", &kept)
+	mustContinue("second", &withdrawn)
+
+	h.setPolicy(t, allowPing+`, {"from": ["laptop"], "to": ["web"], "allow": ["tcp:8001"]}`)
+	time.Sleep(2 * time.Second) // The policy has to reach web.
+	before := withdrawn.Load()
+	for range 10 {
+		mustContinue("permitted", &kept)
+		time.Sleep(200 * time.Millisecond)
+	}
+	if after := withdrawn.Load(); after != before {
+		t.Errorf("%d more round trips without permission", after-before)
+	}
 }
 
 // dialEcho connects to a server on another member that sends back whatever it receives.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -86,7 +87,10 @@ func connectEveryPair(t *testing.T) map[pair]attempt {
 	const (
 		// delay is how long a packet takes between any computer and the internet. A round
 		// trip takes four times as long on a direct path, and eight times through the relay.
-		delay = "10ms"
+		delay                   = 10 * time.Millisecond
+		directTrip, relayedTrip = 4 * delay, 8 * delay
+		// If only one direction were direct, the difference would be twice as much as this.
+		tolerance = delay
 		// Pings go on for longer than an unsuccessful search for a direct path.
 		pings, interval = 35, "0.2"
 	)
@@ -97,10 +101,10 @@ func connectEveryPair(t *testing.T) map[pair]attempt {
 		first[access] = h.joinFrom(t, h.internet.Join(t, access), fmt.Sprintf("first-%d", i))
 		second[access] = h.joinFrom(t, h.internet.Join(t, access), fmt.Sprintf("second-%d", i))
 	}
-	h.Impair(t, "delay", delay)
+	h.Impair(t, "delay", delay.String())
 	for _, access := range netlab.Accesses {
 		for _, m := range []*member{first[access], second[access]} {
-			m.Impair(t, "delay", delay)
+			m.Impair(t, "delay", delay.String())
 			m.mustKnow(t, 2*len(netlab.Accesses)-1)
 		}
 	}
@@ -131,6 +135,14 @@ func connectEveryPair(t *testing.T) map[pair]attempt {
 		if there.Direct.IsValid() != back.Direct.IsValid() {
 			t.Errorf("%s and %s: only one of them uses a direct path", p.a, p.b)
 		}
+		// What the members say about their path has to agree with how long the packets take.
+		wantTrip := relayedTrip
+		if there.Direct.IsValid() {
+			wantTrip = directTrip
+		}
+		if trip := finalTrip(t, out); trip < wantTrip || trip >= wantTrip+tolerance {
+			t.Errorf("%s and %s: the last round trips took %v, want %v (direct: %t)", p.a, p.b, trip, wantTrip, there.Direct.IsValid())
+		}
 		results[p] = attempt{firstAnswer(t, out), there.Direct.IsValid(), max(there.Search, back.Search)}
 	}
 	return results
@@ -154,19 +166,43 @@ func (m *member) mustKnow(t *testing.T, count int) {
 	})
 }
 
-var firstPing = regexp.MustCompile(`icmp_seq=1 .*time=([0-9.]+) ms`)
+var pingAnswer = regexp.MustCompile(`icmp_seq=([0-9]+) .*time=([0-9.]+) ms`)
+
+// roundTrips returns how long it took to answer each ping.
+func roundTrips(t *testing.T, pingOutput string) []time.Duration {
+	t.Helper()
+	trips := make(map[int]time.Duration)
+	for _, match := range pingAnswer.FindAllStringSubmatch(pingOutput, -1) {
+		number, err := strconv.Atoi(match[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if trips[number], err = time.ParseDuration(match[2] + "ms"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var sorted []time.Duration
+	for _, number := range slices.Sorted(maps.Keys(trips)) {
+		sorted = append(sorted, trips[number])
+	}
+	if len(sorted) < 5 {
+		t.Fatalf("unknown output of ping:\n%s", pingOutput)
+	}
+	return sorted
+}
 
 func firstAnswer(t *testing.T, pingOutput string) time.Duration {
 	t.Helper()
-	match := firstPing.FindStringSubmatch(pingOutput)
-	if match == nil {
-		t.Fatalf("unknown output of ping:\n%s", pingOutput)
-	}
-	took, err := time.ParseDuration(match[1] + "ms")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return took
+	return roundTrips(t, pingOutput)[0]
+}
+
+// finalTrip returns a typical round trip at the end, when the path has been chosen.
+func finalTrip(t *testing.T, pingOutput string) time.Duration {
+	t.Helper()
+	trips := roundTrips(t, pingOutput)
+	last := trips[len(trips)-5:]
+	slices.Sort(last)
+	return last[len(last)/2]
 }
 
 // outcomeTable shows which pairs have connected directly. It has the same format as the table

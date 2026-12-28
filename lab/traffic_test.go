@@ -64,7 +64,9 @@ func transfer(t *testing.T, client, server *node, opts transferOptions) {
 }
 
 // checkTransfer reads iperf3's report and requires that the transfer ran for its full
-// time without pausing for ten seconds or longer.
+// time without a long pause. That means ten seconds of intervals without any data. A pause can
+// also reach into the intervals before and after, so it can be longer by almost two of them
+// before it is noticed.
 func checkTransfer(t *testing.T, output string, seconds int) {
 	t.Helper()
 	type summary struct {

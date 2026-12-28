@@ -19,8 +19,8 @@ import (
 // It doesn't run in parallel with other tests because it needs the CPU.
 func TestCookiesUnderLoad(t *testing.T) {
 	for _, tc := range []struct{ name, initiator, responder, meshdLog string }{
-		{"meshd sends cookies", kernel, mesh, "sent cookie reply"},
-		{"meshd receives cookies", mesh, userspace, "received cookie reply"},
+		{"meshd sends cookies", kernel, mesh, `msg="sent cookie reply" destination=192.0.2.1:51820`},
+		{"meshd receives cookies", mesh, userspace, `msg="received cookie reply"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, b := tunnel(t, tc.initiator, tc.responder, tunnelOptions{debug: true})
