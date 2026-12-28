@@ -13,6 +13,7 @@
 **Consequences**
 
 - The server sends an empty line every 20 seconds. After a minute of silence, a node gives up and connects again. It waits longer after each failure, up to a minute, and by a random amount, so that not all nodes return at the same moment.
+- Every update goes to everybody, and any member can cause one by connecting again. So each node gets up to ten of them at once, and then one every two seconds, which covers all changes in between. A change of the policy can be late by that much.
 - The connection also shows who is online. Where a node can be reached is none of the server's business: nodes [tell each other](0011-relay-first.md).
 - The relay needs a second connection, because an answer in JSON lines can't carry packets in both directions. It starts as an HTTP request as well, and then switches to a protocol of its own.
 - A node identifies itself with a random token that it has picked when joining. The server stores only a hash of it.

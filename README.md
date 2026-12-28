@@ -81,7 +81,7 @@ The simulated NATs have tests of their own, and [lab/README.md](lab/README.md) s
 lab/vm.sh run go test -tags lab -count=1 -v -run 'NAT|CarrierGrade|UDPBlocked|External|FirstPackets|Crossing|Mapping|SameNetwork|Impair' ./lab
 ```
 
-Fuzz tests cover everything that parses untrusted input. This runs all of them at once:
+Fuzz tests cover the parsers for untrusted input, the packet filter, and what nodes and server accept from each other. This runs all of them at once:
 
 ```bash
 lab/fuzz.sh 1m
@@ -103,7 +103,7 @@ go build -o bin/ ./cmd/...
 bin/meshctl admin init
 ```
 
-The file that it creates contains the key and a record of all your decisions. Keep a copy, and renew it after every change.
+The file that it creates contains the key and a record of all your decisions. Keep a copy, since nothing else can replace the key. If the copy is out of date, `meshctl` gets the missing decisions from the server.
 
 **2. Start the server** on a machine that all nodes can reach, both with TCP and UDP. Port 443 gets through the most firewalls. The server logs an address that starts with `mesh://`.
 
@@ -192,7 +192,9 @@ It reports how the NAT assigns ports, whose packets it accepts, and which privat
 - The mesh is IPv4 only. The tunnels between nodes can use IPv6.
 - There is one relay, in the coordination server. Far away from it, relayed connections are slow.
 - Nodes don't start by themselves after a reboot. Run `meshctl up`, or have a service manager run `meshd -state /var/lib/meshvpn`.
-- In the configuration of a single tunnel, endpoints must be IP addresses, not host names. There is no equivalent of `wg-quick`: you assign addresses and routes yourself. Routing all traffic through the tunnel (`0.0.0.0/0`) needs a separate route to the peer's endpoint, or the encrypted packets would enter the tunnel again.
+- Clocks have to be roughly right, and must not go back. Peers ignore handshakes that seem to be older than the last one, as WireGuard always does.
+- On a computer with several addresses, packets leave from the one that the routing table prefers, even if the peer has called another.
+- In the configuration of a single tunnel, endpoints must be IP addresses, not host names, and `FwMark` isn't supported. There is no equivalent of `wg-quick`: you assign addresses and routes yourself. Routing all traffic through the tunnel (`0.0.0.0/0`) needs a separate route to the peer's endpoint, or the encrypted packets would enter the tunnel again.
 - The congestion bits (ECN) of packets inside the tunnel aren't copied to the outside.
 - Go can't guarantee that keys are erased from memory once they are dropped.
 
@@ -212,7 +214,7 @@ It reports how the NAT assigns ports, whose packets it accepts, and which privat
 | `internal/filter`, `internal/firewall` | Enforce the access rules |
 | `internal/device` | Sessions, timers and the path of a packet through the tunnel |
 | `internal/noise` | The handshake |
-| `internal/cookie`, `internal/ratelimit` | Protection against floods |
+| `internal/cookie`, `internal/ratelimit`, `internal/pace` | Protection against floods |
 | `internal/replay` | Rejection of repeated messages |
 | `internal/allowedips` | Which peer owns which address |
 | `internal/wire`, `internal/packet` | Message and packet formats |

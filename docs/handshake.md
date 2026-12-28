@@ -1,6 +1,6 @@
 # The WireGuard messages, field by field
 
-Run `lab/stock.sh` to see these on a real wire. All integers are little-endian. "Sealed" means encrypted and authenticated with ChaCha20-Poly1305, which adds a 16-byte tag.
+Run `lab/stock.sh` to see these on a real wire. All integers are little-endian, except for those inside the timestamp. "Sealed" means encrypted and authenticated with ChaCha20-Poly1305, which adds a 16-byte tag. Only the cookie uses XChaCha20-Poly1305 instead, whose nonce is long enough to be random.
 
 ## 1. Handshake initiation (148 bytes)
 
@@ -46,6 +46,6 @@ A responder sends this in place of doing expensive public-key operations when it
 | 0 | 1 + 3 | Type 4, reserved zeros | |
 | 4 | 4 | Receiver index | Finds the session. |
 | 8 | 8 | Counter | The encryption nonce. It also lets the receiver reject replays. |
-| 16 | 16+ | IP packet, sealed | Padded with zeros to a multiple of 16 bytes to blur its length. Empty in a keepalive. |
+| 16 | 16+ | IP packet, sealed | Padded with zeros to a multiple of 16 bytes to blur its length, but not beyond the tunnel's MTU. Empty in a keepalive. |
 
-Each packet therefore grows by 32 bytes, plus 8 for UDP and 20 or 40 for IP. On a link with a 1500-byte MTU that leaves 1420 bytes in the worst case, which is the usual tunnel MTU.
+Each packet therefore grows by the padding and 32 bytes, plus 8 for UDP and 20 or 40 for IP. On a link with a 1500-byte MTU that leaves 1420 bytes in the worst case, which is the usual tunnel MTU.

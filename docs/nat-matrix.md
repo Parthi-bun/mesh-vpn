@@ -59,42 +59,42 @@ Of 28 pairs, 18 connect directly and 10 use the relay.
 
 ## Results
 
-Each pair of kinds was connected 20 times, always with new nodes and routers. Every attempt had the predicted outcome, and the nodes sent each other 35 pings while they were searching, none of which got lost.
+Each pair of kinds was connected 20 times, always with new nodes and routers. Every attempt had the predicted outcome, and the nodes sent each other 35 pings while they were searching, none of which got lost. The test doesn't just believe the nodes about their paths: the last pings have to take as long as a packet needs on that path.
 
 A packet takes 10 ms between any computer and the internet, so a round trip takes 40 ms on a direct path and 80 ms through the relay. "First answer" is the time until the first ping was answered, including the handshake of the tunnel. "Direct path" is the time from the beginning of the search until packets took it. Both include the work of 15 programs that ran on the same virtual machine for each attempt, with Go's race detector turned on.
 
 | Pair | Direct | First answer: median | 95% | Direct path: median | 95% |
 |---|---|---|---|---|---|
-| Public, Public | 20 of 20 | 198 ms | 238 ms | 124 ms | 146 ms |
-| Public, Full cone | 20 of 20 | 191 ms | 261 ms | 125 ms | 136 ms |
-| Public, Address-restricted | 20 of 20 | 203 ms | 249 ms | 124 ms | 155 ms |
-| Public, Port-restricted | 20 of 20 | 195 ms | 248 ms | 125 ms | 138 ms |
-| Public, Carrier-grade | 20 of 20 | 205 ms | 271 ms | 123 ms | 136 ms |
-| Public, Symmetric | 20 of 20 | 207 ms | 312 ms | 126 ms | 141 ms |
-| Public, UDP blocked | 0 of 20 | 240 ms | 332 ms | – | – |
-| Full cone, Full cone | 20 of 20 | 176 ms | 227 ms | 105 ms | 130 ms |
-| Full cone, Address-restricted | 20 of 20 | 175 ms | 233 ms | 107 ms | 113 ms |
-| Full cone, Port-restricted | 20 of 20 | 184 ms | 242 ms | 104 ms | 112 ms |
-| Full cone, Carrier-grade | 20 of 20 | 194 ms | 264 ms | 106 ms | 117 ms |
-| Full cone, Symmetric | 20 of 20 | 201 ms | 250 ms | 104 ms | 121 ms |
-| Full cone, UDP blocked | 0 of 20 | 253 ms | 355 ms | – | – |
-| Address-restricted, Address-restricted | 20 of 20 | 184 ms | 255 ms | 125 ms | 155 ms |
-| Address-restricted, Port-restricted | 20 of 20 | 198 ms | 243 ms | 125 ms | 144 ms |
-| Address-restricted, Carrier-grade | 20 of 20 | 211 ms | 282 ms | 127 ms | 142 ms |
-| Address-restricted, Symmetric | 20 of 20 | 230 ms | 332 ms | 209 ms | 304 ms |
-| Address-restricted, UDP blocked | 0 of 20 | 218 ms | 289 ms | – | – |
-| Port-restricted, Port-restricted | 20 of 20 | 194 ms | 256 ms | 125 ms | 156 ms |
-| Port-restricted, Carrier-grade | 20 of 20 | 208 ms | 272 ms | 126 ms | 142 ms |
-| Port-restricted, Symmetric | 0 of 20 | 227 ms | 303 ms | – | – |
-| Port-restricted, UDP blocked | 0 of 20 | 223 ms | 310 ms | – | – |
-| Carrier-grade, Carrier-grade | 20 of 20 | 197 ms | 277 ms | 126 ms | 140 ms |
-| Carrier-grade, Symmetric | 0 of 20 | 238 ms | 337 ms | – | – |
-| Carrier-grade, UDP blocked | 0 of 20 | 215 ms | 325 ms | – | – |
-| Symmetric, Symmetric | 0 of 20 | 208 ms | 318 ms | – | – |
-| Symmetric, UDP blocked | 0 of 20 | 214 ms | 322 ms | – | – |
-| UDP blocked, UDP blocked | 0 of 20 | 196 ms | 306 ms | – | – |
+| Public, Public | 20 of 20 | 177 ms | 201 ms | 124 ms | 137 ms |
+| Public, Full cone | 20 of 20 | 182 ms | 224 ms | 123 ms | 138 ms |
+| Public, Address-restricted | 20 of 20 | 181 ms | 207 ms | 123 ms | 134 ms |
+| Public, Port-restricted | 20 of 20 | 187 ms | 214 ms | 123 ms | 140 ms |
+| Public, Carrier-grade | 20 of 20 | 190 ms | 216 ms | 124 ms | 138 ms |
+| Public, Symmetric | 20 of 20 | 183 ms | 231 ms | 124 ms | 132 ms |
+| Public, UDP blocked | 0 of 20 | 194 ms | 259 ms | – | – |
+| Full cone, Full cone | 20 of 20 | 170 ms | 208 ms | 103 ms | 138 ms |
+| Full cone, Address-restricted | 20 of 20 | 164 ms | 202 ms | 103 ms | 118 ms |
+| Full cone, Port-restricted | 20 of 20 | 174 ms | 220 ms | 104 ms | 116 ms |
+| Full cone, Carrier-grade | 20 of 20 | 176 ms | 227 ms | 103 ms | 118 ms |
+| Full cone, Symmetric | 20 of 20 | 178 ms | 223 ms | 106 ms | 119 ms |
+| Full cone, UDP blocked | 0 of 20 | 206 ms | 263 ms | – | – |
+| Address-restricted, Address-restricted | 20 of 20 | 179 ms | 213 ms | 124 ms | 143 ms |
+| Address-restricted, Port-restricted | 20 of 20 | 181 ms | 203 ms | 125 ms | 141 ms |
+| Address-restricted, Carrier-grade | 20 of 20 | 188 ms | 220 ms | 124 ms | 135 ms |
+| Address-restricted, Symmetric | 20 of 20 | 202 ms | 265 ms | 210 ms | 249 ms |
+| Address-restricted, UDP blocked | 0 of 20 | 208 ms | 265 ms | – | – |
+| Port-restricted, Port-restricted | 20 of 20 | 185 ms | 212 ms | 124 ms | 135 ms |
+| Port-restricted, Carrier-grade | 20 of 20 | 186 ms | 210 ms | 125 ms | 137 ms |
+| Port-restricted, Symmetric | 0 of 20 | 198 ms | 274 ms | – | – |
+| Port-restricted, UDP blocked | 0 of 20 | 210 ms | 238 ms | – | – |
+| Carrier-grade, Carrier-grade | 20 of 20 | 184 ms | 232 ms | 124 ms | 136 ms |
+| Carrier-grade, Symmetric | 0 of 20 | 201 ms | 250 ms | – | – |
+| Carrier-grade, UDP blocked | 0 of 20 | 203 ms | 235 ms | – | – |
+| Symmetric, Symmetric | 0 of 20 | 200 ms | 252 ms | – | – |
+| Symmetric, UDP blocked | 0 of 20 | 204 ms | 264 ms | – | – |
+| UDP blocked, UDP blocked | 0 of 20 | 181 ms | 213 ms | – | – |
 
-- The first answer takes at least two round trips through the relay, 160 ms: one for the handshake and one for the ping.
+- Through the relay alone, the first answer takes at least two round trips, 160 ms: one for the handshake and one for the ping. If a direct path is found in time, the last part can already take it.
 - Most direct paths take 120 ms: one round trip through the relay, in which both sides learn the other's addresses, and a direct one, in which the ping is answered.
 - If the side that starts is behind a full cone, it takes 100 ms. The other side's first ping gets in, and arrives before its list does. With a public address it would be the same, but this lab delays the search for a neighbour's hardware address (ARP) as well. With that address known in advance, it took 100 ms too.
 - Address-restricted with symmetric takes longer. The symmetric side's port is unknown, so only its own pings can get through, and the first one arrives before the other side has opened its filter. It takes another one.

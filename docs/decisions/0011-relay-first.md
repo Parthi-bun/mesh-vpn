@@ -23,20 +23,23 @@ This happens in a layer of its own, `internal/paths`, below the WireGuard code. 
 
 | Rule | Reason |
 |---|---|
-| A path counts only after the peer has answered a ping from there | A list may be out of date or wrong, and a peer must not be able to direct traffic at others |
+| A path counts only after the peer has answered a ping that was sent there | A list may be out of date or wrong, and a peer must not be able to direct traffic at others |
 | A new path has to be faster by a quarter, and by at least 2 ms | Otherwise two similar paths would take turns, and packets would arrive out of order |
 | After 2.5 seconds of silence, packets take both ways | Losing a few pings is normal, and WireGuard ignores the copy |
 | After 5 seconds, the path is given up | The search starts over, because the cause may be a new address |
 | Without a direct path, the search is repeated after 5 seconds, then less and less often, up to once per minute | Some pairs can never connect directly |
-| After 2 minutes without anything to send, everything stops | A laptop's radio should be able to sleep |
+| If the tunnel keeps starting new handshakes although pings are answered, packets take both ways for 10 minutes | Some networks block WireGuard, but let through what they don't recognise |
+| After 2 minutes without anything to send, the pings stop | With many peers, they would add up |
 
 **Consequences**
 
 - An SSH session survives when its direct path dies, when a home router restarts, and when the server restarts. In the lab, it pauses for about 3 seconds, and for up to 7 when the router restarts. Part of that is TCP, which waits longer after each attempt.
 - The relay's operator sees who talks to whom, when and how much, but not what. It could always refuse to serve. A direct path no longer depends on it, once found.
 - Pairs that depend on the relay send WireGuard over TCP. If packets get lost between a node and the relay, everything behind them waits, and TCP inside the tunnel notices.
-- When the relay can't keep up with a node, it drops packets instead of storing them, as any router would. Otherwise the delay would grow without limit.
-- Pings use different keys from the tunnel's packets, although both come from the same long-term key. They have no forward secrecy: someone who steals that key can read recorded pings and lists of addresses.
-- A member that has turned hostile can suggest any addresses, and others then ping them: up to 32 at a time, five times per second each. Addresses that no peer can have, such as those of the computer itself or inside the mesh, are ignored.
+- When the relay can't keep up with a node, it drops packets instead of storing them, as any router would. Otherwise the delay would grow without limit. All senders share the queue for a node, so a busy one can crowd out the others.
+- If the relay is gone as well, a node keeps trying the last addresses at which it has seen the peer. It also remembers one of them for the next start.
+- A node that has nothing to send still asks for its external address every 20 seconds, and exchanges a few bytes with the relay every 5 seconds. Otherwise nobody could reach it.
+- Pings use different keys from the tunnel's packets, although both come from the same long-term key. They have no forward secrecy: someone who steals that key can read recorded pings and lists of addresses. Each has a number and is accepted only once, so nobody can use a recorded one to pretend that a peer is somewhere.
+- A member that has turned hostile can suggest any addresses, and others then ping them: up to 32 at a time, with at most ten small packets per second each. Addresses that make no sense, such as the node's own or those inside the mesh, are ignored.
 - Pings are small, so a path that is too narrow for full packets still looks fine. The tunnel's MTU of 1420 fits all common ones.
 - There is no port guessing against symmetric NATs, and no request to the router to open a port (UPnP, NAT-PMP). [Which nodes can connect directly?](../nat-matrix.md) explains what that costs.
