@@ -79,6 +79,9 @@ type Config struct {
 	MTU int
 	// Filter may be nil, to accept everything that peers send.
 	Filter Filter
+	// FixedEndpoints means that the Conn finds the way to each peer by itself. The device
+	// then always uses the configured endpoints, wherever it hears from a peer.
+	FixedEndpoints bool
 }
 
 // PeerConfig describes one peer.
@@ -88,7 +91,8 @@ type PeerConfig struct {
 	// AllowedIPs are the addresses inside the tunnel that belong to this peer.
 	AllowedIPs []netip.Prefix
 	// Endpoint is where to reach the peer. If it isn't valid, the peer has to make
-	// contact first. The device replaces it whenever the peer is heard from elsewhere.
+	// contact first. The device replaces it whenever the peer is heard from elsewhere,
+	// except with FixedEndpoints.
 	Endpoint netip.AddrPort
 	// PersistentKeepalive is how often to send something to the peer even if there
 	// is nothing to say, which keeps NAT mappings alive. Zero disables it.
@@ -103,6 +107,8 @@ type Device struct {
 	conn     Conn
 	filter   Filter
 	log      *slog.Logger
+
+	fixedEndpoints bool
 
 	// peers is replaced as a whole, so packets never wait for a change to finish.
 	peers      atomic.Pointer[peerTable]
@@ -131,13 +137,14 @@ func New(config Config, tun TUN, conn Conn, log *slog.Logger) (*Device, error) {
 		return nil, fmt.Errorf("MTU %d is outside %d to %d", config.MTU, minMTU, maxMTU)
 	}
 	d := &Device{
-		identity:   identity,
-		mtu:        config.MTU,
-		tun:        tun,
-		conn:       conn,
-		filter:     config.Filter,
-		log:        log,
-		handshakes: make(chan handshakeMessage, handshakeQueueSize),
+		identity:       identity,
+		mtu:            config.MTU,
+		tun:            tun,
+		conn:           conn,
+		filter:         config.Filter,
+		log:            log,
+		fixedEndpoints: config.FixedEndpoints,
+		handshakes:     make(chan handshakeMessage, handshakeQueueSize),
 	}
 	d.peers.Store(new(peerTable))
 	if err := d.SetPeers(config.Peers); err != nil {

@@ -393,6 +393,28 @@ func TestRoaming(t *testing.T) {
 	})
 }
 
+// TestFixedEndpoints has a peer move that is only ever answered at its configured address. The
+// Conn of a mesh translates that into the address where the peer is.
+func TestFixedEndpoints(t *testing.T) {
+	simulate(t, func(t *testing.T, network *network) {
+		alice, bob := newNode(t, "10.0.0.1", "192.0.2.1:1000"), newNode(t, "10.0.0.2", "192.0.2.2:2000")
+		bob.fixedEndpoints = true
+		alice.start(t, network, bob.asPeer())
+		bob.start(t, network, alice.asPeer())
+		alice.conn.move(netip.MustParseAddrPort("198.51.100.7:4321"))
+		alice.send(bob, "from a café")
+		time.Sleep(time.Minute)
+		for _, d := range network.sent() {
+			if d.source == bob.outer && d.destination != alice.outer {
+				t.Fatalf("bob has sent something to %v, want %v", d.destination, alice.outer)
+			}
+		}
+		if got := bob.device.Peers()[0].Endpoint; got != alice.outer {
+			t.Errorf("the endpoint is %v, want %v", got, alice.outer)
+		}
+	})
+}
+
 // TestForgeriesDoNotMoveTheEndpoint checks that only authentic messages count as
 // evidence of where a peer is.
 func TestForgeriesDoNotMoveTheEndpoint(t *testing.T) {

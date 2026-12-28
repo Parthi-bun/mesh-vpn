@@ -71,14 +71,17 @@ func (m *mesh) serve(handler http.Handler) {
 		m.Fatal(err)
 	}
 	m.server.Host = listener.Addr().String()
+	ctx, cancel := context.WithCancel(context.Background())
 	server := &http.Server{
-		Handler:   handler,
-		TLSConfig: &tls.Config{Certificates: []tls.Certificate{m.certificate}},
-		ErrorLog:  slog.NewLogLogger(slog.DiscardHandler, slog.LevelError),
+		Handler:     handler,
+		BaseContext: func(net.Listener) context.Context { return ctx }, // Ends relay connections.
+		TLSConfig:   &tls.Config{Certificates: []tls.Certificate{m.certificate}},
+		ErrorLog:    slog.NewLogLogger(slog.DiscardHandler, slog.LevelError),
 	}
 	var serving sync.WaitGroup
 	serving.Go(func() { server.ServeTLS(listener, "", "") })
 	m.stopServer = sync.OnceFunc(func() {
+		cancel()
 		server.Close()
 		serving.Wait()
 	})
@@ -180,13 +183,16 @@ func (n *testNode) waitUntil(what string, reached func(Status) bool) {
 	n.Fatalf("waited in vain until %s. Status: %+v, error: %v", what, status, err)
 }
 
-// hasPeers requires that the node knows where its peers are, too.
+// hasPeers requires that the peers are online, and that they can be reached.
 func hasPeers(count int) func(Status) bool {
 	return func(s Status) bool {
-		unreachable := func(p Peer) bool { return !p.Endpoint.IsValid() }
-		return s.Connected && len(s.Peers) == count && !slices.ContainsFunc(s.Peers, unreachable)
+		offline := func(p Peer) bool { return !p.Online }
+		return s.Connected && s.Relay && len(s.Peers) == count && !slices.ContainsFunc(s.Peers, offline)
 	}
 }
+
+// hasPath requires a direct path to the first peer.
+func hasPath(s Status) bool { return s.Peers[0].Direct.IsValid() }
 
 func hasPolicy(version uint64) func(Status) bool {
 	return func(s Status) bool { return s.PolicyVersion == version }
@@ -336,6 +342,8 @@ func TestServerAway(t *testing.T) {
 		n.waitUntil("it knows everything", func(s Status) bool { return hasPeers(1)(s) && hasPolicy(1)(s) })
 	}
 	laptop.mustReach(web, 1000, 53)
+	laptop.waitUntil("there is a direct path", hasPath)
+	web.waitUntil("there is a direct path", hasPath)
 
 	m.stopServer()
 	offline := func(s Status) bool { return !s.Connected && s.Problem != "" && len(s.Peers) == 1 }
@@ -387,6 +395,8 @@ func TestMaliciousServer(t *testing.T) {
 	for _, n := range nodes {
 		n.waitUntil("it knows everything", func(s Status) bool { return hasPeers(2)(s) && hasPolicy(3)(s) })
 	}
+	nodes[0].mustReach(nodes[1], 1000, 53)
+	nodes[0].waitUntil("there is a direct path", hasPath)
 	m.stopServer()
 
 	// The intruder is a perfectly good node, but of a mesh that the server has made up.

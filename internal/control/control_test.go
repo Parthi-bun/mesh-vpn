@@ -74,7 +74,7 @@ func TestRedirect(t *testing.T) {
 		server := httptest.NewTLSServer(http.RedirectHandler(service.URL, status))
 		defer server.Close()
 		address := Server{Host: server.Listener.Addr().String(), Fingerprint: FingerprintOf(server.Certificate())}
-		err := NewClient(address).Watch(t.Context(), NewToken(), 1000, nil)
+		err := NewClient(address).Watch(t.Context(), NewToken(), nil)
 		if refusal, ok := errors.AsType[*Error](err); !ok || refusal.Status != status {
 			t.Errorf("Watch() = %v, want a refusal with status %d", err, status)
 		}
@@ -103,7 +103,7 @@ func TestSilentServer(t *testing.T) {
 		client := &Client{http: &http.Client{Transport: transport{body}}}
 		updates := 0
 		done := make(chan error, 1)
-		go func() { done <- client.Watch(t.Context(), Token{}, 1, func(Network) { updates++ }) }()
+		go func() { done <- client.Watch(t.Context(), Token{}, func(Network) { updates++ }) }()
 		fmt.Fprintln(server, `{"nodes":[]}`)
 		for range 10 {
 			time.Sleep(HeartbeatInterval)

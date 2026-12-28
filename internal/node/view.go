@@ -16,25 +16,20 @@ import (
 
 // view is what this node believes about its mesh. Who the members are and what they may do
 // is only taken from the administrator, whose signature is checked here. The server is only
-// believed about where members are, and whether they are online.
+// believed about who is online, which has no consequences.
 type view struct {
 	admin  signed.PublicKey
 	self   membership.Member
 	roster *membership.Roster
-	seen   map[membership.ID]presence
+	online map[membership.ID]bool
 
 	policy       policy.Policy
 	signedPolicy *signed.Document // Nil until there is one. Until then, nothing is allowed.
 }
 
-type presence struct {
-	endpoint netip.AddrPort
-	online   bool
-}
-
 // newView returns the view of a node that only knows itself.
 func newView(admin signed.PublicKey, own membership.Membership) (*view, error) {
-	v := &view{admin: admin, roster: membership.NewRoster(admin), seen: make(map[membership.ID]presence)}
+	v := &view{admin: admin, roster: membership.NewRoster(admin)}
 	var err error
 	// Being the first in the roster, this node can't be replaced by another.
 	v.self, err = v.roster.Add(own)
@@ -54,21 +49,14 @@ func (v *view) update(network control.Network) (ignored []string) {
 			ignore(err.Error())
 		}
 	}
-	for id, last := range v.seen {
-		v.seen[id] = presence{endpoint: last.endpoint}
-	}
+	v.online = make(map[membership.ID]bool)
 	for _, node := range network.Nodes {
 		member, err := v.roster.Add(node.Membership)
 		if err != nil {
 			ignore(err.Error())
 			continue
 		}
-		endpoint := node.Endpoint
-		if !endpoint.IsValid() {
-			// The server has restarted, and that member isn't back yet.
-			endpoint = v.seen[member.ID].endpoint
-		}
-		v.seen[member.ID] = presence{endpoint, node.Online}
+		v.online[member.ID] = node.Online
 	}
 	return ignored
 }
@@ -90,9 +78,6 @@ func (v *view) updatePolicy(document signed.Document) error {
 	}
 	v.policy, v.signedPolicy = p, &document
 	v.roster.Revoke(p.Revoked)
-	for _, id := range p.Revoked {
-		delete(v.seen, id)
-	}
 	return nil
 }
 
@@ -107,15 +92,24 @@ func (v *view) others() []membership.Member {
 	return others
 }
 
-// peers returns the configuration of the tunnel.
-func (v *view) peers() []device.PeerConfig {
+// keys returns the public keys of the others.
+func (v *view) keys() []noise.PublicKey {
+	var keys []noise.PublicKey
+	for _, member := range v.others() {
+		keys = append(keys, member.PublicKey)
+	}
+	return keys
+}
+
+// peers returns the configuration of the tunnel, given how it has to call each peer.
+func (v *view) peers(endpoint func(noise.PublicKey) netip.AddrPort) []device.PeerConfig {
 	var peers []device.PeerConfig
 	for _, member := range v.others() {
 		address := member.Address.Addr()
 		peers = append(peers, device.PeerConfig{
 			PublicKey:  member.PublicKey,
 			AllowedIPs: []netip.Prefix{netip.PrefixFrom(address, address.BitLen())},
-			Endpoint:   v.seen[member.ID].endpoint,
+			Endpoint:   endpoint(member.PublicKey),
 		})
 	}
 	return peers
@@ -136,12 +130,8 @@ func (v *view) permissions() map[noise.PublicKey]filter.Peer {
 // memory returns what restore needs to bring the view back after a restart.
 func (v *view) memory() memory {
 	network := control.Network{Policy: v.signedPolicy}
-	proofs := v.roster.Proofs()
-	for i, member := range v.roster.Members() {
-		network.Nodes = append(network.Nodes, control.Node{
-			Membership: proofs[i],
-			Endpoint:   v.seen[member.ID].endpoint,
-		})
+	for _, proof := range v.roster.Proofs() {
+		network.Nodes = append(network.Nodes, control.Node{Membership: proof})
 	}
 	return memory{Network: network, Revoked: v.roster.Revoked()}
 }

@@ -2,8 +2,9 @@
 // tunnel and the packet filter in line with what the administrator has decided, which it
 // hears from the coordination server.
 //
-// The server is only needed to learn about changes. Without it, the node carries on with
-// what it knows, even after a restart.
+// The server is only needed to learn about changes, to get in touch with a member for the
+// first time, and as a relay where no direct path exists. Without it, the node carries on
+// with what it knows, even after a restart.
 package node
 
 import (
@@ -26,13 +27,17 @@ import (
 	"meshvpn/internal/filter"
 	"meshvpn/internal/jsonfile"
 	"meshvpn/internal/noise"
+	"meshvpn/internal/paths"
 )
 
-// After losing the server, a node waits before it tries again: longer each time, and not
-// exactly as long as others, so that they don't all come back in the same moment.
 const (
+	// After losing the server, a node waits before it tries again: longer each time, and not
+	// exactly as long as others, so that they don't all come back in the same moment.
 	minRetryDelay = time.Second
 	maxRetryDelay = time.Minute
+
+	// saveInterval is the least time between two times of writing down new paths.
+	saveInterval = 10 * time.Second
 )
 
 // Config says how to run a node.
@@ -50,6 +55,7 @@ type node struct {
 	dir      string
 	identity identity
 	port     uint16
+	paths    *paths.Conn
 	device   *device.Device
 	filter   *filter.Filter
 	log      *slog.Logger
@@ -81,11 +87,15 @@ func Run(ctx context.Context, config Config) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	var helpers sync.WaitGroup
+	helpers.Go(n.paths.Run) // Until the device closes it.
 	helpers.Go(func() { n.followServer(ctx) })
+	helpers.Go(func() { n.useRelay(ctx) })
+	helpers.Go(func() { n.savePaths(ctx) })
 	helpers.Go(func() { n.serveLocal(ctx, listener, stop) })
 	err = n.device.Run(ctx)
 	stop()
 	helpers.Wait()
+	n.save()
 	return err
 }
 
@@ -116,16 +126,33 @@ func start(config Config) (*node, error) {
 		return nil, err
 	}
 	n.port = conn.LocalAddr().(*net.UDPAddr).AddrPort().Port()
+	own, err := noise.NewIdentity(noise.PrivateKey(i.PrivateKey))
+	if err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+	n.paths = paths.New(paths.Config{
+		Identity:   own,
+		Socket:     conn,
+		Port:       n.port,
+		Mesh:       address.Masked(),
+		STUNServer: i.Server.Host, // It uses the same number for TCP and UDP.
+		Log:        n.log,
+	})
+	n.paths.SetPeers(n.view.keys())
+	for key, address := range last.Addresses {
+		n.paths.Remember(key, address)
+	}
 	tunnel, err := config.OpenTUN(address)
 	if err != nil {
 		return nil, errors.Join(err, conn.Close())
 	}
 	n.device, err = device.New(device.Config{
-		PrivateKey: noise.PrivateKey(i.PrivateKey),
-		Peers:      n.view.peers(),
-		MTU:        config.MTU,
-		Filter:     n.filter,
-	}, tunnel, conn, n.log)
+		PrivateKey:     noise.PrivateKey(i.PrivateKey),
+		Peers:          n.view.peers(n.paths.StandIn),
+		MTU:            config.MTU,
+		Filter:         n.filter,
+		FixedEndpoints: true,
+	}, tunnel, n.paths, n.log)
 	if err != nil {
 		return nil, errors.Join(err, tunnel.Close(), conn.Close())
 	}
@@ -148,6 +175,7 @@ func listenUDP(port uint16) (*net.UDPConn, error) {
 func (n *node) save() {
 	last := n.view.memory()
 	last.ListenPort = n.port
+	last.Addresses = n.paths.Remembered()
 	if err := jsonfile.Write(filepath.Join(n.dir, networkFile), last); err != nil {
 		n.log.Error("can't remember the mesh", "error", err)
 	}
@@ -156,24 +184,66 @@ func (n *node) save() {
 // followServer keeps the node up to date until ctx is cancelled.
 func (n *node) followServer(ctx context.Context) {
 	client := control.NewClient(n.identity.Server)
-	delay := minRetryDelay
 	var updates pacer
-	for {
-		err := client.Watch(ctx, control.Token(n.identity.Token), n.port, func(network control.Network) {
-			delay = minRetryDelay
+	keepTrying(ctx, func(succeeded func()) {
+		err := client.Watch(ctx, control.Token(n.identity.Token), func(network control.Network) {
+			succeeded()
 			updates.wait()
 			n.update(network)
 		})
-		if ctx.Err() != nil {
-			return
+		if ctx.Err() == nil {
+			n.disconnected(err)
 		}
-		n.disconnected(err)
+	})
+}
+
+// useRelay keeps the node connected to the relay until ctx is cancelled.
+func (n *node) useRelay(ctx context.Context) {
+	client := control.NewClient(n.identity.Server)
+	keepTrying(ctx, func(succeeded func()) {
+		stream, err := client.Relay(ctx, control.Token(n.identity.Token))
+		if err == nil {
+			succeeded()
+			n.log.Info("connected to the relay")
+			err = n.paths.UseRelay(ctx, stream)
+		}
+		if ctx.Err() == nil {
+			n.log.Warn("no connection to the relay", "error", err)
+		}
+	})
+}
+
+// keepTrying repeats an attempt until ctx is cancelled. The pauses in between get longer,
+// but start over after an attempt that has called succeeded.
+func keepTrying(ctx context.Context, attempt func(succeeded func())) {
+	delay := minRetryDelay
+	for ctx.Err() == nil {
+		attempt(func() { delay = minRetryDelay })
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(delay/2 + rand.N(delay/2)):
 		}
 		delay = min(2*delay, maxRetryDelay)
+	}
+}
+
+// savePaths writes down where the others are whenever that changes, until ctx is cancelled.
+func (n *node) savePaths(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-n.paths.Found():
+		}
+		n.mu.Lock()
+		n.save()
+		n.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(saveInterval):
+		}
 	}
 }
 
@@ -200,7 +270,8 @@ func (n *node) update(network control.Network) {
 	}
 	// The filter goes first, so that it never lags behind a change that removes somebody.
 	n.filter.SetPeers(n.view.permissions())
-	if err := n.device.SetPeers(n.view.peers()); err != nil {
+	n.paths.SetPeers(n.view.keys())
+	if err := n.device.SetPeers(n.view.peers(n.paths.StandIn)); err != nil {
 		n.log.Error("can't update the tunnel", "error", err)
 	}
 	n.save()
@@ -213,6 +284,7 @@ type Status struct {
 	Server        control.Server `json:"server"`
 	Connected     bool           `json:"connected"` // To the server.
 	Problem       string         `json:"problem,omitempty"`
+	Relay         bool           `json:"relay"`         // Whether there is a connection to it.
 	PolicyVersion uint64         `json:"policyVersion"` // Zero if there is no policy.
 	// Ignored lists what the server says that can't be trusted.
 	Ignored []string `json:"ignored,omitempty"`
@@ -221,11 +293,16 @@ type Status struct {
 
 // Peer describes another member of the mesh, and the tunnel to it.
 type Peer struct {
-	Name     string         `json:"name"`
-	Address  netip.Addr     `json:"address"`
-	Tags     []string       `json:"tags,omitempty"`
-	Online   bool           `json:"online"` // According to the server.
-	Endpoint netip.AddrPort `json:"endpoint"`
+	Name    string     `json:"name"`
+	Address netip.Addr `json:"address"`
+	Tags    []string   `json:"tags,omitempty"`
+	Online  bool       `json:"online"` // According to the server.
+	// InUse is false if nothing has been sent for a while. Then there is no path either.
+	InUse bool `json:"inUse"`
+	// Direct is the address that packets go to, or not valid if they go through the relay.
+	Direct  netip.AddrPort `json:"direct"`
+	Latency time.Duration  `json:"latency"` // Of the direct path, there and back.
+	Search  time.Duration  `json:"search"`  // How long it took to find it.
 	// LastHandshake is zero if there hasn't been one.
 	LastHandshake time.Time `json:"lastHandshake"`
 	Sent          uint64    `json:"sent"`
@@ -240,6 +317,7 @@ func (n *node) status() Status {
 		Address:       n.view.self.Address.Addr(),
 		Server:        n.identity.Server,
 		Connected:     n.connected,
+		Relay:         n.paths.HasRelay(),
 		PolicyVersion: n.view.policy.Version,
 		Ignored:       n.ignored,
 	}
@@ -251,13 +329,16 @@ func (n *node) status() Status {
 		tunnels[tunnel.PublicKey] = tunnel
 	}
 	for _, member := range n.view.others() {
-		tunnel := tunnels[member.PublicKey]
+		tunnel, route := tunnels[member.PublicKey], n.paths.Route(member.PublicKey)
 		status.Peers = append(status.Peers, Peer{
 			Name:          member.Name,
 			Address:       member.Address.Addr(),
 			Tags:          member.Tags,
-			Online:        n.view.seen[member.ID].online,
-			Endpoint:      tunnel.Endpoint,
+			Online:        n.view.online[member.ID],
+			InUse:         route.InUse,
+			Direct:        route.Direct,
+			Latency:       route.Latency,
+			Search:        route.Search,
 			LastHandshake: tunnel.LastHandshake,
 			Sent:          tunnel.Sent,
 			Received:      tunnel.Received,

@@ -14,7 +14,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -41,19 +40,11 @@ type Coordinator struct {
 	log   *slog.Logger
 
 	mu sync.Mutex
-	// presence is where members were last seen. It is lost when the server restarts, but
-	// all nodes reconnect after that.
-	presence map[membership.ID]presence
+	// online contains the connection of every node that is watching. A node may connect
+	// again before the server notices that the old connection is gone.
+	online map[membership.ID]*http.Request
 	// changed is closed, and replaced, whenever there is something new to tell nodes.
 	changed chan struct{}
-}
-
-type presence struct {
-	endpoint netip.AddrPort
-	online   bool
-	// connection tells apart the connections of a node, whose old one may end after the
-	// next has begun.
-	connection *http.Request
 }
 
 // Open returns a coordinator that keeps its state in a database file, which is created if
@@ -64,12 +55,12 @@ func Open(ctx context.Context, path string, admin signed.PublicKey, log *slog.Lo
 		return nil, err
 	}
 	return &Coordinator{
-		admin:    admin,
-		store:    store,
-		relay:    relay.NewServer(log),
-		log:      log,
-		presence: make(map[membership.ID]presence),
-		changed:  make(chan struct{}),
+		admin:   admin,
+		store:   store,
+		relay:   relay.NewServer(log),
+		log:     log,
+		online:  make(map[membership.ID]*http.Request),
+		changed: make(chan struct{}),
 	}, nil
 }
 
@@ -219,11 +210,9 @@ func (c *Coordinator) current(ctx context.Context) (control.Network, <-chan stru
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, member := range members {
-		seen := c.presence[member.id]
 		network.Nodes = append(network.Nodes, control.Node{
 			Membership: member.Membership,
-			Endpoint:   seen.endpoint,
-			Online:     seen.online,
+			Online:     c.online[member.id] != nil,
 		})
 	}
 	return network, changed, nil
@@ -243,11 +232,7 @@ func (c *Coordinator) watch(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	remote, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil {
-		return err
-	}
-	c.connected(member.id, r, netip.AddrPortFrom(remote.Addr().Unmap(), request.ListenPort))
+	c.connected(member.id, r)
 	defer c.disconnected(member.id, r)
 	c.log.Info("node connected", "name", member.name, "client", r.RemoteAddr)
 	defer c.log.Info("node disconnected", "name", member.name, "client", r.RemoteAddr)
@@ -365,18 +350,18 @@ func tokenHash(r *http.Request) ([]byte, error) {
 	return hash[:], nil
 }
 
-func (c *Coordinator) connected(id membership.ID, connection *http.Request, endpoint netip.AddrPort) {
+func (c *Coordinator) connected(id membership.ID, connection *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.presence[id] = presence{endpoint: endpoint, online: true, connection: connection}
+	c.online[id] = connection
 	c.notifyLocked()
 }
 
 func (c *Coordinator) disconnected(id membership.ID, connection *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if p := c.presence[id]; p.connection == connection {
-		c.presence[id] = presence{endpoint: p.endpoint}
+	if c.online[id] == connection {
+		delete(c.online, id)
 		c.notifyLocked()
 	}
 }

@@ -25,7 +25,6 @@ func member(t *testing.T, name, address string, key byte) (control.Node, signed.
 	}
 	return control.Node{
 		Membership: membership.Membership{Invite: invite, Claim: claim(t, inviteKey, key)},
-		Endpoint:   netip.AddrPortFrom(netip.MustParseAddr("192.0.2.1"), uint16(key)),
 		Online:     true,
 	}, inviteKey
 }
@@ -69,14 +68,12 @@ func TestImpersonation(t *testing.T) {
 	fakeSelf, fakeWeb := self, web
 	fakeSelf.Membership.Claim = claim(t, selfKey, 66)
 	fakeWeb.Membership.Claim = claim(t, webKey, 67)
-	fakeWeb.Endpoint = netip.MustParseAddrPort("203.0.113.1:1")
 
 	if ignored := v.update(control.Network{Nodes: []control.Node{fakeSelf, fakeWeb}}); len(ignored) != 2 {
 		t.Errorf("ignored %v, want both thieves", ignored)
 	}
-	peers := v.peers()
-	if len(peers) != 1 || peers[0].PublicKey != (noise.PublicKey{2}) || peers[0].Endpoint != web.Endpoint {
-		t.Errorf("peers = %+v, want the original", peers)
+	if keys := v.keys(); len(keys) != 1 || keys[0] != (noise.PublicKey{2}) {
+		t.Errorf("keys = %v, want the original", keys)
 	}
 }
 
@@ -109,16 +106,16 @@ func TestOldPolicy(t *testing.T) {
 			v.update(control.Network{Nodes: nodes, Policy: after})
 		}
 		v.update(control.Network{Nodes: nodes, Policy: p})
-		if v.policy.Version != 2 || len(v.peers()) != 0 || len(v.permissions()) != 0 {
-			t.Errorf("%s: version %d with peers %v", name, v.policy.Version, v.peers())
+		if v.policy.Version != 2 || len(v.keys()) != 0 || len(v.permissions()) != 0 {
+			t.Errorf("%s: version %d with peers %v", name, v.policy.Version, v.keys())
 		}
 	}
 	// What was stored must not forget it either.
 	restored := mustNewView(t, self)
 	restored.restore(v.memory())
 	restored.update(control.Network{Nodes: nodes, Policy: before})
-	if restored.policy.Version != 2 || len(restored.peers()) != 0 {
-		t.Errorf("after a restart: version %d with peers %v", restored.policy.Version, restored.peers())
+	if restored.policy.Version != 2 || len(restored.keys()) != 0 {
+		t.Errorf("after a restart: version %d with peers %v", restored.policy.Version, restored.keys())
 	}
 }
 
@@ -151,34 +148,23 @@ func TestForgottenRevocation(t *testing.T) {
 	restored.restore(v.memory())
 	restored.update(control.Network{Nodes: nodes})
 	for when, v := range map[string]*view{"at first": v, "after a restart": restored} {
-		if v.policy.Version != 2 || len(v.peers()) != 0 {
-			t.Errorf("%s: version %d with peers %v", when, v.policy.Version, v.peers())
+		if v.policy.Version != 2 || len(v.keys()) != 0 {
+			t.Errorf("%s: version %d with peers %v", when, v.policy.Version, v.keys())
 		}
 	}
 }
 
-// TestHiddenMember has the server leave out a node, and then forget where it is.
+// TestHiddenMember has the server leave out a node.
 func TestHiddenMember(t *testing.T) {
 	self, _ := member(t, "laptop", "10.90.0.1/16", 1)
 	web, _ := member(t, "web", "10.90.0.2/16", 2)
 	v := mustNewView(t, self)
 	v.update(control.Network{Nodes: []control.Node{self, web}})
 	v.update(control.Network{})
-	peers := v.peers()
-	if len(peers) != 1 || peers[0].Endpoint != web.Endpoint {
-		t.Errorf("peers = %+v, want the hidden one", peers)
+	if keys := v.keys(); len(keys) != 1 || keys[0] != (noise.PublicKey{2}) {
+		t.Errorf("keys = %v, want the hidden one", keys)
 	}
-	for id, seen := range v.seen {
-		if seen.online {
-			t.Errorf("%v still counts as online", id)
-		}
-	}
-
-	// After a restart, the server doesn't know where the members are until they return.
-	known := web.Endpoint
-	web.Endpoint, web.Online = netip.AddrPort{}, false
-	v.update(control.Network{Nodes: []control.Node{self, web}})
-	if peers := v.peers(); peers[0].Endpoint != known {
-		t.Errorf("peers = %+v, want the last known endpoint", peers)
+	if len(v.online) != 0 {
+		t.Errorf("still online: %v", v.online)
 	}
 }

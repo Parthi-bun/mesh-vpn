@@ -125,13 +125,13 @@ func (s *server) mustJoin(name, address string) node {
 
 // watch returns the updates that a node gets, and a function that disconnects it and
 // returns the reason why watching ended. The updates are closed at that point.
-func (s *server) watch(n node, port uint16) (<-chan control.Network, func() error) {
+func (s *server) watch(n node) (<-chan control.Network, func() error) {
 	ctx, cancel := context.WithCancel(s.Context())
 	s.Cleanup(cancel)
 	updates, done := make(chan control.Network, 100), make(chan error, 1)
 	client := s.client
 	go func() {
-		done <- client.Watch(ctx, n.token, port, func(network control.Network) { updates <- network })
+		done <- client.Watch(ctx, n.token, func(network control.Network) { updates <- network })
 		close(updates)
 	}()
 	return updates, func() error { cancel(); return <-done }
@@ -173,7 +173,7 @@ func (s *server) expectEnd(updates <-chan control.Network) {
 	}
 }
 
-// describe lists the nodes, with the ports of those that are online, and the policy.
+// describe lists the nodes, with a star for those that are online, and the policy.
 func (s *server) describe(network control.Network) string {
 	s.Helper()
 	var parts []string
@@ -184,7 +184,7 @@ func (s *server) describe(network control.Network) string {
 		}
 		part := member.Name
 		if n.Online {
-			part += "@" + n.Endpoint.String()
+			part += "*"
 		}
 		parts = append(parts, part)
 	}
@@ -219,20 +219,20 @@ func (s *server) expectRefusal(what string, err error, status int) {
 func TestNodesLearnAboutEachOther(t *testing.T) {
 	s := start(t)
 	laptop := s.mustJoin("laptop", "10.90.0.2/16")
-	updates, _ := s.watch(laptop, 1000)
-	s.expect(updates, "laptop@127.0.0.1:1000")
+	updates, _ := s.watch(laptop)
+	s.expect(updates, "laptop*")
 
 	phone := s.mustJoin("phone", "10.90.0.3/16")
-	s.expect(updates, "laptop@127.0.0.1:1000 phone")
-	_, disconnect := s.watch(phone, 2000)
-	s.expect(updates, "laptop@127.0.0.1:1000 phone@127.0.0.1:2000")
+	s.expect(updates, "laptop* phone")
+	_, disconnect := s.watch(phone)
+	s.expect(updates, "laptop* phone*")
 	disconnect()
-	s.expect(updates, "laptop@127.0.0.1:1000 phone")
+	s.expect(updates, "laptop* phone")
 
 	if err := s.setPolicy(policy.Policy{Version: 1}); err != nil {
 		t.Fatal(err)
 	}
-	s.expect(updates, "laptop@127.0.0.1:1000 phone v1")
+	s.expect(updates, "laptop* phone v1")
 }
 
 // TestReconnect has a node connect again before the server notices that the old connection
@@ -240,17 +240,17 @@ func TestNodesLearnAboutEachOther(t *testing.T) {
 func TestReconnect(t *testing.T) {
 	s := start(t)
 	laptop := s.mustJoin("laptop", "10.90.0.2/16")
-	first, disconnect := s.watch(laptop, 1000)
-	s.expect(first, "laptop@127.0.0.1:1000")
-	second, _ := s.watch(laptop, 1001)
-	s.expect(second, "laptop@127.0.0.1:1001")
+	first, disconnect := s.watch(laptop)
+	s.expect(first, "laptop*")
+	second, _ := s.watch(laptop)
+	s.expect(second, "laptop*")
 	disconnect()
 	time.Sleep(100 * time.Millisecond)
 	// Any change makes the server send the current state.
 	if err := s.setPolicy(policy.Policy{Version: 1}); err != nil {
 		t.Fatal(err)
 	}
-	s.expect(second, "laptop@127.0.0.1:1001 v1")
+	s.expect(second, "laptop* v1")
 }
 
 func TestInvitesWorkOnce(t *testing.T) {
@@ -293,18 +293,18 @@ func TestNamesAndAddressesAreUnique(t *testing.T) {
 func TestRevoke(t *testing.T) {
 	s := start(t)
 	laptop, phone := s.mustJoin("laptop", "10.90.0.2/16"), s.mustJoin("phone", "10.90.0.3/16")
-	updates, _ := s.watch(phone, 2000)
-	stolen, disconnect := s.watch(laptop, 1000)
-	s.expect(stolen, "laptop@127.0.0.1:1000 phone@127.0.0.1:2000")
+	updates, _ := s.watch(phone)
+	stolen, disconnect := s.watch(laptop)
+	s.expect(stolen, "laptop* phone*")
 	if err := s.setPolicy(policy.Policy{Version: 1, Revoked: []membership.ID{laptop.inviteKey.Public()}}); err != nil {
 		t.Fatal(err)
 	}
-	s.expect(updates, "phone@127.0.0.1:2000 v1")
+	s.expect(updates, "phone* v1")
 	s.expectEnd(stolen)
 	if err := disconnect(); err == nil || errors.Is(err, context.Canceled) {
 		t.Errorf("the connection of a revoked node ended with %v", err)
 	}
-	s.expectRefusal("coming back", s.client.Watch(t.Context(), laptop.token, 1000, nil), http.StatusForbidden)
+	s.expectRefusal("coming back", s.client.Watch(t.Context(), laptop.token, nil), http.StatusForbidden)
 	s.expectRefusal("joining again", s.join(laptop), http.StatusForbidden)
 	s.expectRefusal("bringing back the old invite", s.client.AddInvite(t.Context(), laptop.invite), http.StatusForbidden)
 	if _, err := s.invite("laptop", "10.90.0.2/16", time.Hour); err != nil {
@@ -349,7 +349,7 @@ func TestOnlyTheAdministratorDecides(t *testing.T) {
 	s.expectRefusal("invite", err, http.StatusForbidden)
 	s.expectRefusal("policy", impostor.setPolicy(policy.Policy{Version: 9}), http.StatusForbidden)
 	laptop.token = control.Token{9}
-	s.expectRefusal("watching with a wrong token", s.client.Watch(t.Context(), laptop.token, 1, nil), http.StatusForbidden)
+	s.expectRefusal("watching with a wrong token", s.client.Watch(t.Context(), laptop.token, nil), http.StatusForbidden)
 }
 
 // TestRestart checks that members survive a restart of the server, and find it again.
@@ -359,8 +359,8 @@ func TestRestart(t *testing.T) {
 	if err := s.setPolicy(policy.Policy{Version: 1}); err != nil {
 		t.Fatal(err)
 	}
-	updates, disconnect := s.watch(laptop, 1000)
-	s.expect(updates, "laptop@127.0.0.1:1000 v1")
+	updates, disconnect := s.watch(laptop)
+	s.expect(updates, "laptop* v1")
 	before := s.address
 	s.stop()
 	if err := disconnect(); err == nil {
@@ -370,8 +370,8 @@ func TestRestart(t *testing.T) {
 	if s.address != before {
 		t.Errorf("the server's address changed from %v to %v", before, s.address)
 	}
-	updates, _ = s.watch(laptop, 1000)
-	s.expect(updates, "laptop@127.0.0.1:1000 v1")
+	updates, _ = s.watch(laptop)
+	s.expect(updates, "laptop* v1")
 }
 
 // connectToRelay connects a node to the relay. It returns a function that sends a datagram,
@@ -444,7 +444,7 @@ func TestWrongFingerprint(t *testing.T) {
 	s := start(t)
 	address := s.address
 	address.Fingerprint[0] ^= 1
-	err := control.NewClient(address).Watch(t.Context(), control.Token{}, 1, nil)
+	err := control.NewClient(address).Watch(t.Context(), control.Token{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "wrong key") {
 		t.Errorf("error = %v, want one about the wrong key", err)
 	}

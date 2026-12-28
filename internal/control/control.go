@@ -3,8 +3,7 @@
 //
 // The server is a messenger. What matters is signed by the administrator or by a node, and
 // checked by those who receive it. The server can withhold information, but not make it up.
-// The one thing that it says itself is where a node was last seen. If that is wrong,
-// connections fail, but nobody else can read or answer what is sent there.
+// The one thing that it says itself is who is online, which nodes only show to their users.
 package control
 
 import (
@@ -14,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/netip"
 	"time"
 
 	"meshvpn/internal/membership"
@@ -70,10 +68,7 @@ type JoinResponse struct {
 // WatchRequest asks for the state of the mesh, now and whenever it changes. The answer is
 // a line with a Network each time, and empty lines in between as heartbeats. While the
 // connection lasts, the node counts as online.
-type WatchRequest struct {
-	// ListenPort is the UDP port of the node's tunnel.
-	ListenPort uint16 `json:"listenPort"`
-}
+type WatchRequest struct{}
 
 // Network is the mesh as the server presents it to nodes.
 type Network struct {
@@ -118,9 +113,7 @@ func (n *Nodes) UnmarshalJSON(text []byte) error {
 // Node is one node of the mesh.
 type Node struct {
 	Membership membership.Membership `json:"membership"`
-	// Endpoint is where the node seems to be reachable. It may be missing.
-	Endpoint netip.AddrPort `json:"endpoint"`
-	Online   bool           `json:"online"`
+	Online     bool                  `json:"online"`
 }
 
 // Error is an answer that says what was wrong with a request.

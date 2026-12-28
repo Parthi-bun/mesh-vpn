@@ -189,6 +189,8 @@ type node struct {
 	device *Device
 	tun    *fakeTUN
 	conn   *fakeConn
+	// fixedEndpoints is part of the configuration.
+	fixedEndpoints bool
 }
 
 func newNode(t *testing.T, inner, outer string) *node {
@@ -220,7 +222,7 @@ func (n *node) start(t *testing.T, network *network, peers ...PeerConfig) {
 	t.Helper()
 	n.tun, n.conn = newFakeTUN(), network.listen(n.outer)
 	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	device, err := New(Config{PrivateKey: n.key, MTU: testMTU, Peers: peers, Filter: n.filter}, n.tun, n.conn, log)
+	device, err := New(Config{PrivateKey: n.key, MTU: testMTU, Peers: peers, Filter: n.filter, FixedEndpoints: n.fixedEndpoints}, n.tun, n.conn, log)
 	if err != nil {
 		t.Fatal(err)
 	}

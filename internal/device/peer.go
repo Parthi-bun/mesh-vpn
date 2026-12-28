@@ -134,6 +134,13 @@ func (p *peer) update(config PeerConfig) {
 	}
 }
 
+// heardFrom notes where an authentic message has come from. The caller holds mu.
+func (p *peer) heardFrom(source netip.AddrPort) {
+	if !p.device.fixedEndpoints {
+		p.endpoint = source
+	}
+}
+
 func (p *peer) status() PeerStatus {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -171,7 +178,7 @@ func (p *peer) receivedTransport(s *session, source netip.AddrPort, size int, ha
 		return
 	}
 	defer p.mu.Unlock()
-	p.endpoint = source
+	p.heardFrom(source)
 	p.received += uint64(size)
 	if p.keys.confirm(s) {
 		p.sessionEstablished(s)
@@ -214,7 +221,7 @@ func (p *peer) receivedInitiation(handshake *noise.Responder, source netip.AddrP
 	s := newSession(p, keys, index, response.Receiver, false)
 	p.device.indices.activate(s)
 	p.keys.addAnswered(s)
-	p.endpoint = source
+	p.heardFrom(source)
 
 	p.sendHandshakeMessage(response.Marshal())
 	p.sessionDerived()
@@ -241,7 +248,7 @@ func (p *peer) receivedResponse(response *wire.Response, source netip.AddrPort) 
 	p.pending = nil // The session has taken over the index.
 	p.device.indices.activate(s)
 	p.keys.addInitiated(s)
-	p.endpoint = source
+	p.heardFrom(source)
 
 	p.sessionDerived()
 	p.authenticatedReceived()
@@ -321,7 +328,11 @@ func (p *peer) sessionEstablished(s *session) {
 		role = "initiator"
 	}
 	p.lastSession = time.Now()
-	p.log.Info("session established", "role", role, "endpoint", p.endpoint)
+	details := []any{"role", role}
+	if !p.device.fixedEndpoints {
+		details = append(details, "endpoint", p.endpoint)
+	}
+	p.log.Info("session established", details...)
 	p.handshakeCompleted()
 }
 

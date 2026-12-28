@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 
@@ -40,6 +41,8 @@ func (i identity) joined() bool { return len(i.Membership.Invite.Payload) > 0 }
 type memory struct {
 	ListenPort uint16          `json:"listenPort"`
 	Network    control.Network `json:"network"`
+	// Addresses are where the others were the last time.
+	Addresses map[noise.PublicKey]netip.AddrPort `json:"addresses,omitempty"`
 	// Revoked are all members that have ever been revoked, even if the policy lacks them.
 	Revoked []membership.ID `json:"revoked,omitempty"`
 }

@@ -1,6 +1,6 @@
 // Command mesh-control is the coordination server of a mesh.
 //
-//	mesh-control -admin KEY -host control.example.com:8443 -data /var/lib/mesh-control
+//	mesh-control -admin KEY -host control.example.com:443 -data /var/lib/mesh-control
 //
 // KEY is the public key that "meshctl admin init" prints on the administrator's computer.
 // The private one stays there. In return, the server logs its address, which the

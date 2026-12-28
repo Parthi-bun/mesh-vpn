@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -173,12 +174,16 @@ func down(ctx context.Context, args []string) error {
 func status(ctx context.Context, args []string) error {
 	flags := newFlags("status", "")
 	state := stateFlag(flags)
+	asJSON := flags.Bool("json", false, "print everything as JSON, for scripts")
 	if err := parse(flags, args, 0, 0); err != nil {
 		return err
 	}
 	s, err := node.GetStatus(ctx, *state)
 	if err != nil {
 		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(os.Stdout).Encode(s)
 	}
 	return printStatus(os.Stdout, s)
 }
@@ -188,6 +193,10 @@ func printStatus(w io.Writer, s node.Status) error {
 	if !s.Connected {
 		server = "not connected: " + s.Problem
 	}
+	relay := "connected"
+	if !s.Relay {
+		relay = "not connected"
+	}
 	policy := "none, so nothing is allowed"
 	if s.PolicyVersion > 0 {
 		policy = fmt.Sprintf("version %d", s.PolicyVersion)
@@ -195,28 +204,37 @@ func printStatus(w io.Writer, s node.Status) error {
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(table, "This node:\t%s (%v)\n", s.Name, s.Address)
 	fmt.Fprintf(table, "Server:\t%s (%s)\n", s.Server.Host, server)
+	fmt.Fprintf(table, "Relay:\t%s\n", relay)
 	fmt.Fprintf(table, "Policy:\t%s\n", policy)
 	for _, reason := range s.Ignored {
 		fmt.Fprintf(table, "Warning:\tthe server sent something that can't be trusted: %s\n", reason)
 	}
 	if len(s.Peers) > 0 {
-		fmt.Fprintf(table, "\nNAME\tADDRESS\tONLINE\tENDPOINT\tLAST HANDSHAKE\tSENT\tRECEIVED\n")
+		fmt.Fprintf(table, "\nNAME\tADDRESS\tONLINE\tPATH\tLAST HANDSHAKE\tSENT\tRECEIVED\n")
 	}
 	for _, p := range s.Peers {
-		online, endpoint, handshake := "no", "unknown", "never"
+		online, handshake := "no", "never"
 		if p.Online {
 			online = "yes"
-		}
-		if p.Endpoint.IsValid() {
-			endpoint = p.Endpoint.String()
 		}
 		if !p.LastHandshake.IsZero() {
 			handshake = time.Since(p.LastHandshake).Round(time.Second).String() + " ago"
 		}
 		fmt.Fprintf(table, "%s\t%v\t%s\t%s\t%s\t%s\t%s\n",
-			p.Name, p.Address, online, endpoint, handshake, size(p.Sent), size(p.Received))
+			p.Name, p.Address, online, describePath(p), handshake, size(p.Sent), size(p.Received))
 	}
 	return table.Flush()
+}
+
+func describePath(p node.Peer) string {
+	switch {
+	case !p.InUse:
+		return "idle"
+	case !p.Direct.IsValid():
+		return "relay"
+	default:
+		return fmt.Sprintf("direct to %v (%.1f ms)", p.Direct, float64(p.Latency)/float64(time.Millisecond))
+	}
 }
 
 // size formats a number of bytes.

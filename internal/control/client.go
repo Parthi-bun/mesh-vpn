@@ -79,13 +79,13 @@ func (c *Client) SetPolicy(ctx context.Context, policy signed.Document) error {
 
 // Watch calls update with the state of the mesh, now and after every change, until ctx is
 // cancelled or the connection fails. It always returns an error.
-func (c *Client) Watch(ctx context.Context, token Token, listenPort uint16, update func(Network)) error {
+func (c *Client) Watch(ctx context.Context, token Token, update func(Network)) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	silence := time.AfterFunc(silenceTimeout, func() { cancel(errors.New("server has gone silent")) })
 	defer silence.Stop()
 
-	response, err := c.send(ctx, WatchPath, http.Header{"Authorization": {bearer(token)}}, WatchRequest{ListenPort: listenPort})
+	response, err := c.send(ctx, WatchPath, http.Header{"Authorization": {bearer(token)}}, WatchRequest{})
 	if err != nil {
 		return errors.Join(context.Cause(ctx), err)
 	}
