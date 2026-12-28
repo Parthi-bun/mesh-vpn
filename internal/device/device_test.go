@@ -412,6 +412,12 @@ func TestFixedEndpoints(t *testing.T) {
 		if got := bob.device.Peers()[0].Endpoint; got != alice.outer {
 			t.Errorf("the endpoint is %v, want %v", got, alice.outer)
 		}
+		nowhere := alice.asPeer()
+		nowhere.Endpoint = netip.AddrPort{}
+		setPeers(t, bob, nowhere)
+		if got := bob.device.Peers()[0].Endpoint; got.IsValid() {
+			t.Errorf("the endpoint is still %v after it was removed", got)
+		}
 	})
 }
 
@@ -516,6 +522,203 @@ func TestSimultaneousHandshakes(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 	})
+}
+
+// TestSimultaneousHandshakesLoseNothing is the same with a network that takes some time. When
+// both rekey at the same moment, packets are on their way in several sessions.
+func TestSimultaneousHandshakesLoseNothing(t *testing.T) {
+	simulate(t, func(t *testing.T, network *network) {
+		alice, bob := newNode(t, "10.0.0.1", "192.0.2.1:1000"), newNode(t, "10.0.0.2", "192.0.2.2:2000")
+		alice.start(t, network, bob.asPeer())
+		bob.start(t, network, alice.asPeer())
+		network.setLatency(20 * time.Millisecond)
+		alice.send(bob, "hello")
+		bob.send(alice, "hello")
+		for rekey := range 4 {
+			time.Sleep(rekeyAfterTime - 2*time.Second)
+			alice.received()
+			bob.received()
+			var want []string
+			for i := range 400 {
+				want = append(want, fmt.Sprint(rekey, i))
+				alice.send(bob, want[i])
+				bob.send(alice, want[i])
+				time.Sleep(10 * time.Millisecond)
+			}
+			time.Sleep(time.Second)
+			for name, got := range map[string][]string{"alice": alice.received(), "bob": bob.received()} {
+				if !slices.Equal(got, want) {
+					t.Errorf("rekey %d: %s has received %d of %d packets", rekey+1, name, len(got), len(want))
+				}
+			}
+		}
+	})
+}
+
+// TestLateResponse has somebody hold back a response while the other node's handshake
+// succeeds, and deliver it later. It must not replace the session that works.
+func TestLateResponse(t *testing.T) {
+	for _, after := range []time.Duration{rekeyTimeout + time.Second, time.Minute, 3 * time.Hour} {
+		simulate(t, func(t *testing.T, network *network) {
+			alice, bob := newNode(t, "10.0.0.1", "192.0.2.1:1000"), newNode(t, "10.0.0.2", "192.0.2.2:2000")
+			alice.start(t, network, bob.asPeer())
+			bob.start(t, network, alice.asPeer())
+			var response datagram
+			network.setRoute(func(d datagram) int {
+				if d.kind() == wire.TypeResponse && d.destination == alice.outer && response.data == nil {
+					response = d
+					return 0
+				}
+				return 1
+			})
+			talk := func(when string) {
+				alice.send(bob, when)
+				bob.send(alice, when)
+				time.Sleep(time.Second)
+				expect(t, alice, when)
+				expect(t, bob, when)
+			}
+			alice.send(bob, "start")
+			bob.send(alice, "start")
+			time.Sleep(time.Second)
+			expect(t, alice, "start")
+			expect(t, bob, "start")
+			for start := time.Now(); time.Since(start) < after; {
+				talk("before")
+			}
+			alice.conn.inject(response)
+			synctest.Wait()
+			talk("after")
+		})
+	}
+}
+
+// TestAnswerToConfirmation has bob send a packet at the moment when alice confirms the session.
+// If nothing comes back, bob has to notice, although the confirmation has just arrived.
+func TestAnswerToConfirmation(t *testing.T) {
+	simulate(t, func(t *testing.T, network *network) {
+		alice, bob := newNode(t, "10.0.0.1", "192.0.2.1:1000"), newNode(t, "10.0.0.2", "192.0.2.2:2000")
+		alice.start(t, network, bob.asPeer())
+		bob.start(t, network, alice.asPeer())
+		network.setRoute(func(d datagram) int {
+			if d.kind() == wire.TypeInitiation && d.source == bob.outer {
+				return 0
+			}
+			return 1
+		})
+		bob.send(alice, "waiting")
+		time.Sleep(time.Second)
+		alice.send(bob, "hello")
+		expect(t, alice, "waiting")
+		network.setRoute(func(datagram) int { return 0 })
+		network.sent()
+		time.Sleep(keepaliveTimeout + rekeyTimeout + time.Second)
+		synctest.Wait()
+		for _, d := range network.sent() {
+			if d.kind() == wire.TypeInitiation && d.source == bob.outer {
+				return
+			}
+		}
+		t.Error("bob hasn't noticed that alice is gone")
+	})
+}
+
+// TestPostponedRetries has every retry come due too early, because alice has just answered bob.
+// Coming due doesn't count as an attempt, or alice would give up after half of the time.
+func TestPostponedRetries(t *testing.T) {
+	simulate(t, func(t *testing.T, network *network) {
+		alice, bob := newNode(t, "10.0.0.1", "192.0.2.1:1000"), newNode(t, "10.0.0.2", "192.0.2.2:2000")
+		alice.start(t, network, bob.asPeer())
+		bob.start(t, network, alice.asPeer())
+		network.setRoute(func(datagram) int { return 0 })
+		alice.send(bob, "waiting")
+		bob.send(alice, "waiting")
+
+		const tick = 100 * time.Millisecond
+		var question datagram // Bob's newest initiation.
+		var asked time.Time   // When alice sent her newest one.
+		for start := time.Now(); time.Since(start) < rekeyAttemptTime-rekeyTimeout; time.Sleep(tick) {
+			synctest.Wait()
+			for _, d := range network.sent() {
+				switch {
+				case d.kind() != wire.TypeInitiation:
+				case d.source == bob.outer:
+					question = d
+				default:
+					asked = d.sent
+				}
+			}
+			if since := time.Since(asked); since > 5*tick && since <= 6*tick {
+				alice.conn.inject(question)
+			}
+		}
+		network.setRoute(func(d datagram) int {
+			if d.source == bob.outer && d.kind() == wire.TypeInitiation {
+				return 0 // Only alice's attempts can succeed.
+			}
+			return 1
+		})
+		time.Sleep(3 * rekeyTimeout)
+		expect(t, bob, "waiting")
+	})
+}
+
+// expiringConn calls expire when it sends the first transport message.
+type expiringConn struct {
+	*fakeConn
+	expire  func()
+	expired bool
+}
+
+func (c *expiringConn) WriteToUDPAddrPort(b []byte, destination netip.AddrPort) (int, error) {
+	if wire.Type(b[0]) == wire.TypeTransport && !c.expired {
+		c.expired = true
+		c.expire()
+	}
+	return c.fakeConn.WriteToUDPAddrPort(b, destination)
+}
+
+// TestSessionExpiresWhileSending has the session end between two packets that were waiting for
+// it, as if the network had been blocked for minutes. The second one has to wait for a new
+// session, whichever side has started the old one.
+func TestSessionExpiresWhileSending(t *testing.T) {
+	for _, initiator := range []string{"alice", "bob"} {
+		simulate(t, func(t *testing.T, network *network) {
+			alice, bob := newNode(t, "10.0.0.1", "192.0.2.1:1000"), newNode(t, "10.0.0.2", "192.0.2.2:2000")
+			alice.wrapConn = func(c *fakeConn) Conn {
+				return &expiringConn{fakeConn: c, expire: func() {
+					p := alice.device.peers.Load().byKey[bob.public]
+					p.keys.current.created = time.Now().Add(-rejectAfterTime)
+				}}
+			}
+			alice.start(t, network, bob.asPeer())
+			network.setRoute(func(datagram) int { return 0 })
+			alice.send(bob, "one")
+			alice.send(bob, "two")
+			synctest.Wait()
+			network.setRoute(nil)
+			bob.start(t, network, alice.asPeer())
+			if initiator == "bob" {
+				bob.send(alice, "hello")
+				synctest.Wait()
+			}
+			network.sent()
+			time.Sleep(3 * rekeyTimeout)
+			synctest.Wait()
+			if got := bob.received(); !slices.Contains(got, "two") {
+				t.Errorf("%s started: bob has received %q, want the second packet too", initiator, got)
+			}
+			receivers := make(map[uint32]bool) // One for each session.
+			for _, d := range network.sent() {
+				if message, err := wire.ParseTransport(d.data); err == nil && d.source == alice.outer && len(d.data) > wire.TransportOverhead {
+					receivers[message.Receiver] = true
+				}
+			}
+			if initiator == "alice" && len(receivers) != 2 || initiator == "bob" && len(receivers) != 1 {
+				t.Errorf("%s started: packets were sent in %d sessions", initiator, len(receivers))
+			}
+		})
+	}
 }
 
 // TestResponderSendsStagedPackets checks that packets which wait for a node's own

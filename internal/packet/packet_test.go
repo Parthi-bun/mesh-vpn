@@ -53,6 +53,8 @@ func TestParseRejectsInvalidPackets(t *testing.T) {
 		"IPv6 data cut short":          ipv6[:43],
 		"IPv4 shorter than its header": withLength(ipv4, 3, 19),
 		"IPv4 longer than the data":    withLength(ipv4, 3, 25),
+		"IPv4 options cut short":       withLength(ipv4, 0, 0x47),
+		"IPv4 with a tiny header":      withLength(ipv4, 0, 0x44),
 	} {
 		if _, err := Parse(data); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: Parse() error = %v, want ErrInvalid", name, err)

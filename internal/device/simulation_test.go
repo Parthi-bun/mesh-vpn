@@ -49,6 +49,15 @@ func (n *network) setRoute(route func(datagram) int) {
 	n.route = route
 }
 
+// setLatency makes every datagram take some time, and then arrive.
+func (n *network) setLatency(latency time.Duration) {
+	n.setRoute(func(d datagram) int {
+		receiver := n.conns[d.destination]
+		time.AfterFunc(latency, func() { receiver.inject(d) })
+		return 0
+	})
+}
+
 // sent returns everything sent since the last call.
 func (n *network) sent() []datagram {
 	n.mu.Lock()
@@ -189,6 +198,8 @@ type node struct {
 	device *Device
 	tun    *fakeTUN
 	conn   *fakeConn
+	// wrapConn may be nil. It changes how the node is connected.
+	wrapConn func(*fakeConn) Conn
 	// fixedEndpoints is part of the configuration.
 	fixedEndpoints bool
 }
@@ -222,7 +233,11 @@ func (n *node) start(t *testing.T, network *network, peers ...PeerConfig) {
 	t.Helper()
 	n.tun, n.conn = newFakeTUN(), network.listen(n.outer)
 	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	device, err := New(Config{PrivateKey: n.key, MTU: testMTU, Peers: peers, Filter: n.filter, FixedEndpoints: n.fixedEndpoints}, n.tun, n.conn, log)
+	var conn Conn = n.conn
+	if n.wrapConn != nil {
+		conn = n.wrapConn(n.conn)
+	}
+	device, err := New(Config{PrivateKey: n.key, MTU: testMTU, Peers: peers, Filter: n.filter, FixedEndpoints: n.fixedEndpoints}, n.tun, conn, log)
 	if err != nil {
 		t.Fatal(err)
 	}

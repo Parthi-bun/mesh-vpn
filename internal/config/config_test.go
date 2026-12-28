@@ -98,10 +98,31 @@ func TestParseErrors(t *testing.T) {
 }
 
 func TestErrorsDoNotRevealKeys(t *testing.T) {
-	const secret = "c2VjcmV0IQ"
-	_, err := Parse(strings.NewReader("[Interface]\nPrivateKey = " + secret))
-	if err == nil || strings.Contains(err.Error(), secret) {
-		t.Errorf("Parse() error = %v", err)
+	const secret = "c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0c2U"
+	const start = "[Interface]\nPrivateKey = " + key1 + "\n[Peer]\n"
+	for name, text := range map[string]string{
+		"wrong length":        "[Interface]\nPrivateKey = " + secret + "AAAA",
+		"no equals sign":      "[Interface]\nPrivateKey " + secret + "=",
+		"no equals sign, PSK": start + "PresharedKey " + secret + "=",
+		"no name":             "[Interface]\n" + secret + "=",
+		"letters only":        "[Interface]\n" + strings.Repeat("secret", 7) + "=",
+		"no section":          "PrivateKey: " + secret + "=",
+	} {
+		_, err := Parse(strings.NewReader(text))
+		if err == nil || strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), secret[:20]) {
+			t.Errorf("%s: Parse() error = %v", name, err)
+		}
+	}
+}
+
+func TestLongLine(t *testing.T) {
+	const start = "[Interface]\nPrivateKey = " + key1 + "\n[Peer]\nPublicKey = " + key2 + "\nAllowedIPs = 10.0.0.1"
+	config, err := Parse(strings.NewReader(start + strings.Repeat(", 10.0.0.1", 9999)))
+	if err != nil || len(config.Peers[0].AllowedIPs) != 10_000 {
+		t.Errorf("Parse() of a long line failed: %v", err)
+	}
+	if _, err := Parse(strings.NewReader(start + strings.Repeat(" ", maxLineSize))); err == nil || !strings.Contains(err.Error(), "line 5") {
+		t.Errorf("Parse() of an endless line = %v", err)
 	}
 }
 

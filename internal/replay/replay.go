@@ -11,7 +11,7 @@ const (
 	// counter wrapping around the ring.
 	blockCount = 128
 
-	// WindowSize is how far behind the highest counter a message may arrive.
+	// WindowSize is how far behind the highest counter a message may be at most.
 	// One block is always partly in the future, so it doesn't count.
 	WindowSize = (blockCount - 1) * blockBits
 )
@@ -31,7 +31,7 @@ type Window struct {
 func (w *Window) Accept(counter uint64) bool {
 	if counter > w.highest {
 		w.advance(counter)
-	} else if w.highest-counter >= WindowSize {
+	} else if w.highest-counter > WindowSize {
 		return false
 	}
 

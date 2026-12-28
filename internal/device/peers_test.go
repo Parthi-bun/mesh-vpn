@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"strings"
 	"sync"
@@ -91,6 +92,64 @@ func TestUnchangedPeersAreLeftAlone(t *testing.T) {
 }
 
 // TestKeepaliveStartsWithTheEndpoint adds what a peer needs for a connection step by step.
+// TestWaitingPacketsFollowTheAddress moves an address from bob to carol while a packet for it
+// is waiting for a handshake with bob.
+func TestWaitingPacketsFollowTheAddress(t *testing.T) {
+	simulate(t, func(t *testing.T, network *network) {
+		alice, bob := startPair(t, network)
+		carol := newNode(t, "10.0.0.3", "192.0.2.3:3000")
+		carol.start(t, network, alice.asPeer())
+		network.setRoute(func(datagram) int { return 0 })
+		alice.send(bob, "not for bob any more")
+		synctest.Wait()
+		before, after := bob.asPeer(), carol.asPeer()
+		before.AllowedIPs, after.AllowedIPs = nil, before.AllowedIPs
+		setPeers(t, alice, before, after)
+		network.setRoute(nil)
+		time.Sleep(2 * rekeyTimeout)
+		expect(t, bob)
+		alice.send(bob, "for carol")
+		expect(t, carol, "for carol")
+	})
+}
+
+// blockedConn can't send anything until it is closed.
+type blockedConn struct{ *fakeConn }
+
+func (c blockedConn) WriteToUDPAddrPort([]byte, netip.AddrPort) (int, error) {
+	<-c.closed
+	return 0, net.ErrClosed
+}
+
+// TestStopWhileStarting cancels a device whose first message is stuck.
+func TestStopWhileStarting(t *testing.T) {
+	simulate(t, func(t *testing.T, network *network) {
+		peer := newNode(t, "10.0.0.2", "192.0.2.2:2000").asPeer()
+		peer.PersistentKeepalive = time.Second
+		conn := blockedConn{network.listen(netip.MustParseAddrPort("192.0.2.1:1000"))}
+		device, err := New(Config{PrivateKey: noise.GeneratePrivateKey(), MTU: testMTU, Peers: []PeerConfig{peer}},
+			newFakeTUN(), conn, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- device.Run(ctx) }()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		default:
+			conn.Close()
+			t.Error("Run() doesn't return")
+		}
+	})
+}
+
 func TestKeepaliveStartsWithTheEndpoint(t *testing.T) {
 	simulate(t, func(t *testing.T, network *network) {
 		alice, bob := startPair(t, network)

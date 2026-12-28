@@ -33,7 +33,10 @@ func Parse(data []byte) (Header, error) {
 	var headerSize int
 	switch version := data[0] >> 4; {
 	case version == 4 && len(data) >= ipv4HeaderSize:
-		headerSize = ipv4HeaderSize
+		headerSize = int(data[0]&0x0f) * 4 // It may contain options.
+		if headerSize < ipv4HeaderSize {
+			return Header{}, ErrInvalid
+		}
 		h.Source = netip.AddrFrom4([4]byte(data[12:16]))
 		h.Destination = netip.AddrFrom4([4]byte(data[16:20]))
 		h.Length = int(binary.BigEndian.Uint16(data[2:]))

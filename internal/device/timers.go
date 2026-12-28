@@ -13,7 +13,8 @@ const (
 	// maxRekeyJitter is added at random so that two nodes that start a handshake at
 	// the same moment don't stay in step.
 	maxRekeyJitter = 334 * time.Millisecond
-	// rekeyAttemptTime is how long to keep trying while there is no traffic.
+	// rekeyAttemptTime is how long to keep trying while there is no traffic. maxAttempts is
+	// how many times that repeats the first attempt.
 	rekeyAttemptTime = 90 * time.Second
 	maxAttempts      = int(rekeyAttemptTime / rekeyTimeout)
 
@@ -28,7 +29,8 @@ const (
 // timers holds what a peer will do if nothing else happens first. The methods of
 // peer in this file are the events that set and stop them.
 type timers struct {
-	// retryHandshake runs when an initiation has gone unanswered.
+	// retryHandshake runs when an initiation has gone unanswered. handshakeAttempts is how
+	// many have been sent since there was a reason to.
 	retryHandshake    *timer
 	handshakeAttempts int
 
@@ -117,8 +119,8 @@ func (p *peer) delayPersistentKeepalive() {
 // Actions, run when a timer expires. The timer holds p.mu.
 
 func (p *peer) retryHandshake() {
-	if p.timers.handshakeAttempts >= maxAttempts {
-		p.log.Info("handshake failed", "attempts", p.timers.handshakeAttempts+1)
+	if p.timers.handshakeAttempts > maxAttempts {
+		p.log.Info("handshake failed", "attempts", p.timers.handshakeAttempts)
 		p.timers.answerData.stop()
 		p.staged = nil
 		if !p.timers.forgetKeys.pending() {
@@ -126,7 +128,6 @@ func (p *peer) retryHandshake() {
 		}
 		return
 	}
-	p.timers.handshakeAttempts++
 	p.sendInitiation()
 }
 

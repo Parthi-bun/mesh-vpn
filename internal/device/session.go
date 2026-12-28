@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"slices"
 	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -140,11 +141,16 @@ func paddedSize(size, mtu int) int {
 	return max(size, min(rounded, mtu))
 }
 
+// maxPreviousSessions is how many replaced sessions the peer may still be sending with. After
+// both sides have started a handshake at once, there are two in use, one for each direction.
+// When both start one again, these two and one of the new ones are replaced together.
+const maxPreviousSessions = 3
+
 // keyring holds a peer's sessions. Keeping the neighbours of the current one means
 // that messages in flight during a handover aren't lost.
 type keyring struct {
-	// previous still decrypts messages that were sent before the handover.
-	previous *session
+	// previous sessions still decrypt what was sent before a handover, newest first.
+	previous []*session
 	// current encrypts everything that is sent.
 	current *session
 	// next is a session that the peer started and hasn't used yet. Until it does,
@@ -158,22 +164,18 @@ type keyring struct {
 // addInitiated adds a session from a handshake that this node started. The peer
 // has responded, so the session is ready for use.
 func (k *keyring) addInitiated(s *session) {
-	if k.next != nil {
-		// The peer started a handshake at the same time and may already be sending
-		// with the result, so that is more useful to keep than the current session.
-		k.replace(&k.previous, k.next)
-		k.next = nil
-		k.replace(&k.current, s)
-		return
-	}
-	k.replace(&k.previous, k.current)
-	k.current = s
+	k.supersede(k.current)
+	// If the peer started a handshake at the same time, it may be sending with the result.
+	k.supersede(k.next)
+	k.current, k.next = s, nil
 }
 
 // addAnswered adds a session from a handshake that the peer started.
 func (k *keyring) addAnswered(s *session) {
-	k.replace(&k.previous, nil)
-	k.replace(&k.next, s)
+	if k.next != nil {
+		k.retire(k.next) // The peer has never used it, and has started over.
+	}
+	k.next = s
 }
 
 // confirm records that the peer has used a session. It reports whether that made
@@ -182,22 +184,34 @@ func (k *keyring) confirm(s *session) bool {
 	if s != k.next {
 		return false
 	}
-	k.replace(&k.previous, k.current)
+	k.supersede(k.current)
 	k.current, k.next = k.next, nil
 	return true
 }
 
-// clear drops all sessions.
-func (k *keyring) clear() {
-	k.replace(&k.previous, nil)
-	k.replace(&k.current, nil)
-	k.replace(&k.next, nil)
+// supersede keeps a session only for decrypting, if there is one. It retires those that are
+// too many or too old for that.
+func (k *keyring) supersede(s *session) {
+	if s == nil {
+		return
+	}
+	var kept []*session
+	for _, s := range slices.Insert(k.previous, 0, s) {
+		if len(kept) < maxPreviousSessions && s.age() < rejectAfterTime {
+			kept = append(kept, s)
+		} else {
+			k.retire(s)
+		}
+	}
+	k.previous = kept
 }
 
-// replace puts a session in a slot and retires the one that was there.
-func (k *keyring) replace(slot **session, s *session) {
-	if *slot != nil {
-		k.retire(*slot)
+// clear drops all sessions.
+func (k *keyring) clear() {
+	for _, s := range append(k.previous, k.current, k.next) {
+		if s != nil {
+			k.retire(s)
+		}
 	}
-	*slot = s
+	k.previous, k.current, k.next = nil, nil, nil
 }

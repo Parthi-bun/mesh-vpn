@@ -15,8 +15,8 @@ func TestAccept(t *testing.T) {
 		"in order":               {{0, true}, {1, true}, {2, true}},
 		"first counter repeats":  {{0, true}, {0, false}},
 		"reordered":              {{5, true}, {3, true}, {4, true}, {3, false}, {5, false}},
-		"oldest in the window":   {{WindowSize, true}, {1, true}, {1, false}},
-		"just behind the window": {{WindowSize, true}, {0, false}},
+		"oldest in the window":   {{WindowSize, true}, {0, true}, {0, false}},
+		"just behind the window": {{WindowSize + 1, true}, {0, false}},
 		"jump past the whole ring": {
 			{7, true}, {7 + blockBits*blockCount, true}, {7, false},
 			{7 + blockBits*blockCount, false}, {8 + blockBits, true},
@@ -24,7 +24,7 @@ func TestAccept(t *testing.T) {
 		"jump of many rings": {{1, true}, {1 << 40, true}, {1<<40 - 1, true}, {1 << 40, false}},
 		"near the largest counter": {
 			{math.MaxUint64 - 1, true}, {math.MaxUint64, true}, {math.MaxUint64, false},
-			{math.MaxUint64 - WindowSize, false}, {math.MaxUint64 - WindowSize + 1, true},
+			{math.MaxUint64 - WindowSize - 1, false}, {math.MaxUint64 - WindowSize, true},
 		},
 	}
 	for name, steps := range tests {
@@ -46,7 +46,7 @@ type reference struct {
 }
 
 func (r *reference) accept(counter uint64) bool {
-	tooOld := counter < r.highest && r.highest-counter >= WindowSize
+	tooOld := counter < r.highest && r.highest-counter > WindowSize
 	if tooOld || r.seen[counter] {
 		return false
 	}

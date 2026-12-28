@@ -1,5 +1,5 @@
 // Package config reads the configuration format of the WireGuard tools, which is
-// what "wg setconf" accepts and "wg showconf" prints.
+// what "wg setconf" accepts and "wg showconf" prints. FwMark and host names aren't supported.
 package config
 
 import (
@@ -16,6 +16,13 @@ import (
 	"meshvpn/internal/noise"
 )
 
+const (
+	// maxLineSize allows for long lists of allowed IPs.
+	maxLineSize = 1 << 20
+	// maxNameLength is more than any setting needs, and less than a key has.
+	maxNameLength = 32
+)
+
 // Config is the content of a configuration file.
 type Config struct {
 	PrivateKey noise.PrivateKey
@@ -30,13 +37,15 @@ type Config struct {
 func Parse(r io.Reader) (*Config, error) {
 	var p parser
 	lines := bufio.NewScanner(r)
-	for number := 1; lines.Scan(); number++ {
+	lines.Buffer(nil, maxLineSize)
+	number := 1
+	for ; lines.Scan(); number++ {
 		if err := p.line(lines.Text()); err != nil {
 			return nil, fmt.Errorf("line %d: %w", number, err)
 		}
 	}
 	if err := lines.Err(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("line %d: %w", number, err)
 	}
 	return p.finish()
 }
@@ -71,10 +80,12 @@ func (p *parser) line(text string) error {
 	}
 
 	key, value, found := strings.Cut(text, "=")
-	if !found {
+	key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+	// If the equals sign after the name is missing, the first one in the line may be the end of
+	// a secret key, which then isn't the value.
+	if !found || key == "" || len(key) > maxNameLength {
 		return errors.New(`expected "key = value" or a section header`)
 	}
-	key, value = strings.TrimSpace(key), strings.TrimSpace(value)
 	var err error
 	switch p.section {
 	case noSection:

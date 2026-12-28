@@ -124,7 +124,7 @@ func (p *peer) update(config PeerConfig) {
 	p.psk = config.PresharedKey
 	if config.Endpoint != p.configuredEndpoint {
 		p.configuredEndpoint = config.Endpoint
-		if config.Endpoint.IsValid() {
+		if config.Endpoint.IsValid() || p.device.fixedEndpoints {
 			p.endpoint = config.Endpoint
 		}
 	}
@@ -180,17 +180,20 @@ func (p *peer) receivedTransport(s *session, source netip.AddrPort, size int, ha
 	defer p.mu.Unlock()
 	p.heardFrom(source)
 	p.received += uint64(size)
+	p.authenticatedReceived()
+	if hasData {
+		p.dataReceived()
+	}
 	if p.keys.confirm(s) {
+		// This node's own handshake isn't needed any more. If its response arrived much later,
+		// the peer might have forgotten that session, and this one works.
+		p.abandonPendingHandshake()
 		p.sessionEstablished(s)
 		p.transmitStaged(s)
 	}
 	if current := p.keys.current; current != nil && current.wantsRekeyAfterReceiving() {
 		current.rekeyRequested = true
 		p.startHandshake()
-	}
-	p.authenticatedReceived()
-	if hasData {
-		p.dataReceived()
 	}
 }
 
@@ -253,12 +256,11 @@ func (p *peer) receivedResponse(response *wire.Response, source netip.AddrPort) 
 	p.sessionDerived()
 	p.authenticatedReceived()
 	p.sessionEstablished(s)
-	if len(p.staged) == 0 {
+	p.transmitStaged(s)
+	if s.nextCounter == 0 {
 		// The peer can't use the session until it receives something.
 		p.transmit(s, nil)
-		return
 	}
-	p.transmitStaged(s)
 }
 
 // receivedCookieReply is the event that the peer, or someone pretending to be the
@@ -303,6 +305,7 @@ func (p *peer) sendInitiation() {
 	}
 	p.abandonPendingHandshake()
 	p.pending = &pendingHandshake{index: index, initiator: initiator}
+	p.timers.handshakeAttempts++
 	p.sendHandshakeMessage(initiation.Marshal())
 	p.initiationSent()
 }
@@ -345,11 +348,18 @@ func (p *peer) stage(packet []byte) {
 	p.staged = append(p.staged, bytes.Clone(packet))
 }
 
+// transmitStaged sends what has been waiting for a session. That may have taken a while, so
+// some of it may belong to another peer by now.
 func (p *peer) transmitStaged(s *session) {
-	staged := p.staged
-	p.staged = nil
-	for _, packet := range staged {
-		p.transmit(s, packet)
+	for len(p.staged) > 0 && s.canSend() {
+		packet := p.staged[0]
+		p.staged = p.staged[1:]
+		if p.device.owner(packet) == p {
+			p.transmit(s, packet)
+		}
+	}
+	if len(p.staged) > 0 {
+		p.startHandshake()
 	}
 }
 

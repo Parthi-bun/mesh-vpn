@@ -242,20 +242,23 @@ func (d *Device) Run(ctx context.Context) error {
 	defer stop(nil)
 
 	var loops sync.WaitGroup
+	var closeErr error
+	loops.Go(func() {
+		// Closing both ends unblocks everything else, whichever part stopped first.
+		<-running.Done()
+		closeErr = errors.Join(d.tun.Close(), d.conn.Close())
+	})
 	loops.Go(func() { stop(d.encryptOutgoing()) })
 	loops.Go(func() { stop(d.receiveDatagrams()) })
 	loops.Go(func() { d.processHandshakes(running) })
 	d.setRunning(true)
 
-	// Closing both ends unblocks the loops, whichever of them stopped first.
-	<-running.Done()
+	loops.Wait()
+	d.setRunning(false)
 	failure := context.Cause(running)
 	if errors.Is(failure, context.Cause(ctx)) {
 		failure = nil
 	}
-	closeErr := errors.Join(d.tun.Close(), d.conn.Close())
-	loops.Wait()
-	d.setRunning(false)
 	return errors.Join(failure, closeErr)
 }
 
@@ -270,6 +273,16 @@ func (d *Device) setRunning(running bool) {
 			p.stop()
 		}
 	}
+}
+
+// owner returns the peer that a packet has to go to, or nil if there is none.
+func (d *Device) owner(data []byte) *peer {
+	header, err := packet.Parse(data)
+	if err != nil {
+		return nil
+	}
+	p, _ := d.peers.Load().routes.Lookup(header.Destination)
+	return p
 }
 
 // encryptOutgoing sends every packet that the operating system routes into the
