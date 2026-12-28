@@ -36,7 +36,7 @@ func connect(t *testing.T, server *Server, key noise.PublicKey) *client {
 	go server.Serve(t.Context(), key, far)
 	c := &client{Link: NewLink(near), inbox: make(chan received, 1000), end: make(chan error, 1)}
 	go func() {
-		c.end <- c.Run(t.Context(), func(from noise.PublicKey, datagram []byte) {
+		c.end <- c.Run(t.Context(), func(_ context.Context, from noise.PublicKey, datagram []byte) {
 			c.inbox <- received{from, string(datagram)}
 		})
 	}()
@@ -86,6 +86,22 @@ func TestRelay(t *testing.T) {
 	})
 }
 
+// TestLargeDatagram has a hostile node ignore the limit on the size.
+func TestLargeDatagram(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := NewServer(slog.New(slog.DiscardHandler))
+		b := connect(t, server, phone)
+		near, far := net.Pipe()
+		end := make(chan error, 1)
+		go func() { end <- server.Serve(t.Context(), laptop, far) }()
+		go near.Write(encode(phone, make([]byte, maxDatagramSize+1)))
+		if err := <-end; !errors.Is(err, errTooLarge) {
+			t.Errorf("Serve() = %v, want %v", err, errTooLarge)
+		}
+		b.expect(t)
+	})
+}
+
 // TestIdle leaves a connection alone for a day. Heartbeats keep it alive.
 func TestIdle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -98,15 +114,20 @@ func TestIdle(t *testing.T) {
 }
 
 // TestReplacedConnection has a node connect again while the relay still believes in the old
-// connection. The end of the old one mustn't affect the new one.
+// connection. The relay has to close that, or a member could use up its memory with thousands.
+// The end of the old one mustn't affect the new one.
 func TestReplacedConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server := NewServer(slog.New(slog.DiscardHandler))
 		a, old := connect(t, server, laptop), connect(t, server, phone)
 		replacement := connect(t, server, phone)
-		old.stream.Close()
-		if err := <-old.end; err == nil {
-			t.Error("Run() = nil after the connection was closed")
+		select {
+		case err := <-old.end:
+			if err == nil {
+				t.Error("Run() = nil after the connection was closed")
+			}
+		default:
+			t.Error("the old connection is still there")
 		}
 		a.Send(phone, []byte("hello"))
 		replacement.expect(t, received{laptop, "hello"})

@@ -10,7 +10,11 @@
 //	 4 bytes  magic, which no WireGuard or STUN message starts with
 //	 8 bytes  label, by which the receiver knows whose probe it is
 //	24 bytes  random nonce
-//	the rest  encrypted with XChaCha20-Poly1305: one byte for the kind, then the content
+//	the rest  encrypted with XChaCha20-Poly1305: number (8 bytes), kind (1 byte), content
+//
+// The number goes up with every message, and the receiver accepts each only once. Otherwise
+// somebody could record a probe and send it again from elsewhere, now or in a year, as if the
+// peer were there.
 //
 // The label stays the same for a pair of nodes and a direction. Somebody who watches the
 // network can't tell who the nodes are, but can recognise them elsewhere.
@@ -23,18 +27,22 @@ import (
 	"encoding/binary"
 	"errors"
 	"net/netip"
+	"sync"
+	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
 
 	"meshvpn/internal/noise"
+	"meshvpn/internal/replay"
 )
 
 const (
-	magic      = "\xffmp\x01" // The last byte is the version.
+	magic      = "\xffmp\x02" // The last byte is the version.
 	labelSize  = 8
 	headerSize = len(magic) + labelSize + chacha20poly1305.NonceSizeX
+	numberSize = 8
 
-	purpose = "meshvpn probe v1"
+	purpose = "meshvpn probe v2"
 
 	// MaxAddresses is how many addresses fit into an offer. Every one of them causes the
 	// receiver to send some packets there.
@@ -48,8 +56,12 @@ const (
 	kindOffer = 3
 )
 
-// ErrInvalid means that a message is damaged, forged, or meant for somebody else.
-var ErrInvalid = errors.New("invalid probe")
+var (
+	// ErrInvalid means that a message is damaged, forged, or meant for somebody else.
+	ErrInvalid = errors.New("invalid probe")
+	// ErrReplayed means that a message is genuine, but has arrived before or is too old.
+	ErrReplayed = errors.New("replayed probe")
+)
 
 // ID connects a pong to its ping. It is random, so only somebody who has received the ping
 // knows it.
@@ -143,6 +155,10 @@ func LabelOf(datagram []byte) (Label, bool) {
 type Channel struct {
 	send, receive           cipher.AEAD
 	sendLabel, receiveLabel Label
+
+	mu         sync.Mutex
+	lastNumber uint64        // Of the messages sent.
+	received   replay.Window // Of the numbers received.
 }
 
 // NewChannel returns the channel to a peer. It fails if the peer's key is unusable.
@@ -170,23 +186,38 @@ func (c *Channel) Label() Label { return c.receiveLabel }
 
 // Seal encrypts a message for the peer.
 func (c *Channel) Seal(message Message) []byte {
-	header := make([]byte, headerSize, headerSize+2+MaxAddresses*addressSize+chacha20poly1305.Overhead)
+	header := make([]byte, headerSize, headerSize+numberSize+2+MaxAddresses*addressSize+chacha20poly1305.Overhead)
 	copy(header, magic)
 	copy(header[len(magic):], c.sendLabel[:])
 	nonce := header[len(magic)+labelSize:]
 	rand.Read(nonce)
-	return c.send.Seal(header, nonce, message.marshal(), nil)
+	plaintext := binary.BigEndian.AppendUint64(nil, c.nextNumber())
+	return c.send.Seal(header, nonce, append(plaintext, message.marshal()...), nil)
 }
 
-// Open decrypts a message from the peer.
+// nextNumber returns a number that is greater than all before, also those from before a
+// restart. That is why it is the time in milliseconds, unless messages come faster than that.
+func (c *Channel) nextNumber() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lastNumber = max(c.lastNumber+1, uint64(time.Now().UnixMilli()))
+	return c.lastNumber
+}
+
+// Open decrypts a message from the peer. Messages may overtake each other by a few seconds.
 func (c *Channel) Open(datagram []byte) (Message, error) {
 	if label, ok := LabelOf(datagram); !ok || label != c.receiveLabel {
 		return nil, ErrInvalid
 	}
 	nonce := datagram[len(magic)+labelSize : headerSize]
 	plaintext, err := c.receive.Open(nil, nonce, datagram[headerSize:], nil)
-	if err != nil {
+	if err != nil || len(plaintext) < numberSize {
 		return nil, ErrInvalid
 	}
-	return unmarshal(plaintext)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.received.Accept(binary.BigEndian.Uint64(plaintext)) {
+		return nil, ErrReplayed
+	}
+	return unmarshal(plaintext[numberSize:])
 }

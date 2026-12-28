@@ -16,7 +16,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
-	"math"
 	"sync"
 	"time"
 
@@ -35,11 +34,16 @@ const (
 	// dropped, as on any other network. A longer queue would only add delay.
 	queueSize = 128
 
-	maxDatagramSize = math.MaxUint16
+	// maxDatagramSize is more than any network between two nodes would let through. Together
+	// with queueSize, it limits how much memory a slow connection takes up.
+	maxDatagramSize = 2048
 	bufferSize      = 1 << 16
 )
 
-var errSilence = errors.New("the other side has gone silent")
+var (
+	errSilence  = errors.New("the other side has gone silent")
+	errTooLarge = errors.New("the other side has sent a datagram that is too large")
+)
 
 // Link is one end of a connection between a node and a relay.
 type Link struct {
@@ -68,8 +72,8 @@ func (l *Link) Send(peer noise.PublicKey, datagram []byte) bool {
 
 // Run calls receive for every datagram that arrives, until the connection fails or ctx is
 // cancelled. Then it closes the stream and says why. The datagram is only valid during the
-// call.
-func (l *Link) Run(ctx context.Context, receive func(peer noise.PublicKey, datagram []byte)) error {
+// call. If receive has to wait for something, it must stop when its context is cancelled.
+func (l *Link) Run(ctx context.Context, receive func(ctx context.Context, peer noise.PublicKey, datagram []byte)) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	silence := time.AfterFunc(silenceTimeout, func() { cancel(errSilence) })
 	defer silence.Stop()
@@ -90,7 +94,7 @@ func (l *Link) Run(ctx context.Context, receive func(peer noise.PublicKey, datag
 		}
 		silence.Reset(silenceTimeout)
 		if len(datagram) > 0 {
-			receive(peer, datagram)
+			receive(ctx, peer, datagram)
 		}
 	}
 	helpers.Wait()
@@ -139,6 +143,9 @@ func decode(reader io.Reader, buffer []byte) (peer noise.PublicKey, datagram []b
 	size := int(binary.BigEndian.Uint16(buffer))
 	if size == 0 {
 		return peer, nil, nil
+	}
+	if size > maxDatagramSize {
+		return peer, nil, errTooLarge
 	}
 	frame := buffer[:len(peer)+size]
 	if _, err := io.ReadFull(reader, frame); err != nil {

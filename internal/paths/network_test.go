@@ -59,6 +59,8 @@ type internet struct {
 	hosts []*host
 	// drop decides whether a packet between two hosts gets lost.
 	drop func(from, to netip.AddrPort) bool
+	// dropData is the same, but sees what is in a packet.
+	dropData func(data []byte, from netip.AddrPort) bool
 	// delay replaces oneWay for certain paths.
 	delay func(from, to netip.AddrPort) time.Duration
 	// tap sees everything that hosts send directly to each other.
@@ -95,7 +97,12 @@ type host struct {
 // join adds a host to the internet.
 func (n *internet) join(kind access) *host {
 	n.Helper()
-	identity, err := noise.NewIdentity(noise.GeneratePrivateKey())
+	return n.joinAs(noise.GeneratePrivateKey(), kind)
+}
+
+func (n *internet) joinAs(key noise.PrivateKey, kind access) *host {
+	n.Helper()
+	identity, err := noise.NewIdentity(key)
 	if err != nil {
 		n.Fatal(err)
 	}
@@ -341,7 +348,7 @@ func (s socket) WriteToUDPAddrPort(b []byte, destination netip.AddrPort) (int, e
 
 // deliver brings a packet to a host. The caller holds n.mu.
 func (n *internet) deliver(to *host, d datagram, destination netip.AddrPort, delay time.Duration) {
-	if n.drop != nil && n.drop(d.source, destination) {
+	if n.drop != nil && n.drop(d.source, destination) || n.dropData != nil && n.dropData(d.data, d.source) {
 		return
 	}
 	time.AfterFunc(delay, func() {

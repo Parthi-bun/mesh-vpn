@@ -1,13 +1,18 @@
 package paths
 
 import (
+	"math"
+	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"meshvpn/internal/noise"
 	"meshvpn/internal/probe"
+	"meshvpn/internal/ratelimit"
+	"meshvpn/internal/relay"
 )
 
 // TestEveryPairOfNATs compares the results with docs/nat-matrix.md. A carrier-grade NAT is
@@ -115,17 +120,31 @@ func (n *internet) setDrop(drop func(from, to netip.AddrPort) bool) {
 // TestEarlySearch begins before the hosts know their external addresses. Once they do, they
 // have to tell each other without waiting for the next search.
 func TestEarlySearch(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		n := newInternet(t)
-		a, b := n.join(portRestricted), n.join(portRestricted)
-		n.connect(a, b)
-		// If b had something to send as well, it would soon begin a search of its own.
-		a.send(b, "before the first answer from the STUN server")
-		time.Sleep(time.Second)
-		if !isDirect(a, b) {
-			t.Error("there is no direct path after a second")
-		}
-	})
+	for _, late := range []int{0, 1} { // The host that finds out last.
+		synctest.Test(t, func(t *testing.T) {
+			n := newInternet(t)
+			a, b := n.join(portRestricted), n.join(portRestricted)
+			lost := false
+			n.setDrop(func(from, to netip.AddrPort) bool {
+				first := !lost && from == stunServer && to.Addr() == n.hosts[late].public
+				lost = lost || first
+				return first
+			})
+			n.connect(a, b)
+			// If b had something to send as well, it would soon begin a search of its own.
+			a.send(b, "before the first answer from the STUN server")
+			time.Sleep(time.Second)
+			if !isDirect(a, b) {
+				t.Errorf("host %d is late: there is no direct path after a second", late)
+			}
+		})
+	}
+}
+
+func (n *internet) setTap(tap func(data []byte)) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.tap = tap
 }
 
 // TestNATRestart gives a host new external ports, and breaks its connection to the relay. The
@@ -223,6 +242,216 @@ func TestWithoutRelay(t *testing.T) {
 	})
 }
 
+// TestRecoveryWithoutRelay has the network fail for a moment, just after a restart while the
+// server is away. The remembered address has to be tried again, although the tunnel never
+// stops sending.
+func TestRecoveryWithoutRelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(public), n.join(public)
+		n.start(a, b)
+		a.relayStream.Close()
+		b.relayStream.Close()
+		synctest.Wait()
+		a.Remember(b.key, netip.AddrPortFrom(b.public, hostPort))
+		n.setDrop(func(_, _ netip.AddrPort) bool { return true })
+		talk(a, b, deadAfter+time.Second)
+		n.setDrop(nil)
+		talk(a, b, 2*minOfferInterval)
+		if !isDirect(a, b) {
+			t.Error("the hosts haven't found each other again")
+		}
+	})
+}
+
+// TestRememberedAddress has a peer show up at another address for a moment, while there is
+// nothing to send. That mustn't replace the address where it could last be reached.
+func TestRememberedAddress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(public), n.join(public)
+		n.start(a, b)
+		talk(a, b, time.Second)
+		a.relayStream.Close()
+		b.relayStream.Close()
+		time.Sleep(idleAfter + deadAfter)
+		ping := b.probesTo(a).Seal(probe.Ping{ID: probe.NewID()})
+		a.inbox <- datagram{ping, netip.MustParseAddrPort("198.51.100.200:1")}
+		synctest.Wait()
+		if got, want := a.Remembered()[b.key], netip.AddrPortFrom(b.public, hostPort); got != want {
+			t.Errorf("a remembers b at %v, want %v", got, want)
+		}
+		a.mustReach(b)
+	})
+}
+
+// TestPingRate has pings arrive while all answers get lost, and then a peer that asks for as
+// many pings as it can.
+func TestPingRate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(public), n.join(public)
+		n.start(a, b)
+		atA, atB := a.eavesdrop(b), b.eavesdrop(a)
+		var pings atomic.Int32
+		losePongs := false
+		n.setTap(func(data []byte) {
+			message, err := atB.Open(data)
+			if _, ok := message.(probe.Ping); err == nil && ok {
+				pings.Add(1)
+			}
+			if err != nil {
+				message, _ = atA.Open(data)
+			}
+			_, losePongs = message.(probe.Pong)
+		})
+		n.setDrop(func(_, _ netip.AddrPort) bool { return losePongs })
+		a.send(b, "hello")
+		time.Sleep(time.Second)
+		// Five on schedule, and at most as many early ones.
+		if count := pings.Swap(0); count < 5 || count > 11 {
+			t.Errorf("a has sent %d pings in a second", count)
+		}
+		for range 1000 {
+			b.sendRelayed(a.key, b.probesTo(a).Seal(probe.Offer{Addresses: []netip.AddrPort{netip.AddrPortFrom(b.public, hostPort)}}))
+			time.Sleep(time.Millisecond)
+		}
+		if count := pings.Load(); count > 11 {
+			t.Errorf("a hostile peer made a send %d pings in a second", count)
+		}
+	})
+}
+
+// TestReplay sends a host what its peer has once said, from many other addresses. These may
+// belong to somebody who would then get the pings.
+func TestReplay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(public), n.join(public)
+		var recorded [][]byte
+		n.start(a, b)
+		n.setTap(func(data []byte) { recorded = append(recorded, data) })
+		talk(a, b, 10*time.Second)
+		n.setTap(nil)
+		for _, wait := range []time.Duration{0, time.Hour} {
+			time.Sleep(wait)
+			a.send(b, "hello")
+			time.Sleep(time.Second)
+			before := a.pathCount(b)
+			victims := 0
+			n.setDrop(func(_, to netip.AddrPort) bool {
+				if to.Port() == 53 {
+					victims++
+				}
+				return false
+			})
+			for i, data := range recorded {
+				a.inbox <- datagram{data, netip.AddrPortFrom(netip.AddrFrom4([4]byte{192, 0, 2, byte(i)}), 53)}
+			}
+			synctest.Wait()
+			if after := a.pathCount(b); after != before {
+				t.Errorf("after %v, a replay has added %d addresses to ping", wait, after-before)
+			}
+			if a.send(b, "still there?"); !isDirect(a, b) {
+				t.Errorf("after %v, a replay has stopped the direct path", wait)
+			}
+			if victims > 0 {
+				t.Errorf("after %v, a replay had a send something to others", wait)
+			}
+			n.setDrop(nil)
+		}
+	})
+}
+
+// TestStandIns gives every peer a limit of its own when a flood of handshakes comes in.
+func TestStandIns(t *testing.T) {
+	var limiter ratelimit.Limiter
+	for _, number := range []uint32{1, 2, 1000, math.MaxUint32} {
+		address := standIn(number).Addr()
+		if !standIns.Contains(address) {
+			t.Errorf("stand-in %d is %v, outside of %v", number, address, standIns)
+		}
+		if !limiter.Allow(address) {
+			t.Errorf("stand-in %d has to share its limit with others", number)
+		}
+		for limiter.Allow(address) {
+		}
+	}
+}
+
+// TestOwnAddress has two hosts with the same address in different home networks.
+func TestOwnAddress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(portRestricted), n.join(portRestricted)
+		b.private = a.private
+		n.start(a, b)
+		n.setDrop(func(from, to netip.AddrPort) bool {
+			if from == to {
+				t.Errorf("%v has sent something to itself", from)
+			}
+			return false
+		})
+		talk(a, b, time.Second)
+		if !isDirect(a, b) {
+			t.Error("there is no direct path")
+		}
+	})
+}
+
+// TestBusyTunnel has the relay fail while the tunnel can't keep up with what arrives. The
+// node has to notice, or it wouldn't connect again.
+func TestBusyTunnel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(blocked), n.join(blocked)
+		a.SetPeers([]noise.PublicKey{b.key}) // Nobody reads what a receives.
+		near, far := net.Pipe()
+		done := make(chan struct{})
+		go func() { a.UseRelay(t.Context(), near); close(done) }()
+		relayed := relay.NewLink(far)
+		go relayed.Run(t.Context(), nil)
+		for range incomingSize + 1 {
+			relayed.Send(b.key, []byte("hello"))
+			synctest.Wait()
+		}
+		far.Close()
+		time.Sleep(time.Minute) // It only notices when it sends the next heartbeat.
+		select {
+		case <-done:
+		default:
+			t.Error("still waiting for the tunnel")
+		}
+	})
+}
+
+// TestFullRelayQueue has a datagram that didn't fit into the queue. It is lost, and must not
+// turn up later.
+func TestFullRelayQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(blocked), n.join(blocked)
+		n.start(a, b)
+		a.relayStream.Close()
+		synctest.Wait()
+		near, far := net.Pipe()
+		go a.UseRelay(t.Context(), near)
+		synctest.Wait()
+		for a.sendRelayed(b.key, []byte("filler")) {
+		}
+		a.send(b, "too much")
+		far.Close()
+		synctest.Wait()
+		a.connectRelay()
+		time.Sleep(time.Second)
+		for len(b.received) > 0 {
+			if got := <-b.received; got == "too much" {
+				t.Error("an old datagram has arrived")
+			}
+		}
+	})
+}
+
 // TestLateRelay sends something before there is any connection.
 func TestLateRelay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -279,6 +508,20 @@ func TestSimilarPaths(t *testing.T) {
 	})
 }
 
+// probesTo returns the channel by which a host sends probes to a peer.
+func (h *host) probesTo(peer *host) *probe.Channel { return h.peers.Load().byKey[peer.key].probes }
+
+// eavesdrop returns a channel that opens what a host receives from a peer. The host's own
+// opens everything only once.
+func (h *host) eavesdrop(peer *host) *probe.Channel {
+	h.net.Helper()
+	channel, err := probe.NewChannel(h.config.Identity, peer.key)
+	if err != nil {
+		h.net.Fatal(err)
+	}
+	return channel
+}
+
 func (h *host) pathCount(peer *host) int {
 	p := h.peers.Load().byKey[peer.key]
 	p.mu.Lock()
@@ -293,18 +536,16 @@ func TestAttacker(t *testing.T) {
 		a, b, mallory := n.join(public), n.join(public), n.join(public)
 		var stolen [][]byte // Everything that a and b have sent to each other directly.
 		n.start(a, b, mallory)
-		n.tap = func(data []byte) { stolen = append(stolen, data) }
+		n.setTap(func(data []byte) { stolen = append(stolen, data) })
 		talk(a, b, 10*time.Second)
-		n.mu.Lock()
-		n.tap = nil
-		n.mu.Unlock()
+		n.setTap(nil)
 		honest := netip.AddrPortFrom(b.public, hostPort)
 		if got := a.Route(b.key).Direct; got != honest {
 			t.Fatalf("a uses %v, want %v", got, honest)
 		}
 
 		// Mallory is a member, but can't speak for b. Messages of its own only count for itself.
-		own := mallory.peers.Load().byKey[a.key].probes
+		own := mallory.probesTo(a)
 		target := netip.AddrPortFrom(a.public, hostPort)
 		mallory.sendDirect(target, own.Seal(probe.Ping{ID: probe.NewID()}))
 		mallory.sendDirect(target, own.Seal(probe.Pong{ID: probe.NewID()}))
@@ -330,7 +571,7 @@ func TestCandidates(t *testing.T) {
 		n.start(a, mallory)
 		seen := make(map[netip.AddrPort]bool)
 		n.setDrop(func(_, to netip.AddrPort) bool { seen[to] = true; return false })
-		channel := mallory.peers.Load().byKey[a.key].probes
+		channel := mallory.probesTo(a)
 		offer := func(addresses ...netip.AddrPort) {
 			mallory.sendRelayed(a.key, channel.Seal(probe.Offer{Addresses: addresses}))
 			synctest.Wait()
@@ -338,7 +579,7 @@ func TestCandidates(t *testing.T) {
 		var forbidden []netip.AddrPort
 		for _, address := range []string{
 			"127.0.0.1:22", "[::1]:22", "0.0.0.0:1", "224.0.0.1:1", "255.255.255.255:1",
-			"169.254.169.254:80", "[fe80::1]:1", "10.90.0.7:1", "[100::1]:1", "192.0.2.1:0",
+			"169.254.169.254:80", "[fe80::1]:1", "10.90.0.7:1", "[3fff::1]:1", "192.0.2.1:0",
 		} {
 			forbidden = append(forbidden, netip.MustParseAddrPort(address))
 		}
@@ -371,10 +612,39 @@ func TestRelayedPing(t *testing.T) {
 		n.start(a, b)
 		known := netip.AddrPortFrom(b.public, hostPort)
 		a.Remember(b.key, known)
-		b.sendRelayed(a.key, b.peers.Load().byKey[a.key].probes.Seal(probe.Ping{ID: probe.NewID()}))
+		peer := a.peers.Load().byKey[b.key]
+		peer.mu.Lock()
+		peer.heard = known
+		peer.mu.Unlock()
+		b.sendRelayed(a.key, b.probesTo(a).Seal(probe.Ping{ID: probe.NewID()}))
 		synctest.Wait()
 		if got := a.Remembered()[b.key]; got != known {
 			t.Errorf("a remembers b at %v, want %v", got, known)
+		}
+		peer.mu.Lock()
+		defer peer.mu.Unlock()
+		if peer.heard != known {
+			t.Errorf("a has heard b at %v, want %v", peer.heard, known)
+		}
+	})
+}
+
+// TestHeldDatagram gets rid of a datagram that is waiting for a path as soon as a newer one has
+// been sent. Otherwise it would arrive much later, when nobody expects it any more.
+func TestHeldDatagram(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(public), n.join(public)
+		n.start(a, b)
+		peer := a.peers.Load().byKey[b.key]
+		peer.mu.Lock()
+		peer.held = []byte("old")
+		peer.mu.Unlock()
+		a.send(b, "new")
+		peer.mu.Lock()
+		defer peer.mu.Unlock()
+		if peer.held != nil {
+			t.Errorf("still holding %q", peer.held)
 		}
 	})
 }

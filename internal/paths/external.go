@@ -163,14 +163,25 @@ func (c *Conn) candidates() []netip.AddrPort {
 		}
 	}
 	candidates = slices.DeleteFunc(candidates, func(a netip.AddrPort) bool { return !c.usable(a) })
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.own = candidates
 	return candidates[:min(len(candidates), probe.MaxAddresses)]
 }
 
-// usable reports whether an address could belong to a peer. Peers can suggest any address, so
+// usable reports whether an address could belong to a node. Peers can suggest any address, so
 // this also keeps them from having this node send packets where it shouldn't.
 func (c *Conn) usable(address netip.AddrPort) bool {
 	ip := address.Addr()
 	return address.Port() != 0 && ip.IsGlobalUnicast() && !c.config.Mesh.Contains(ip) && !standIns.Contains(ip)
+}
+
+// isOwn reports whether an address leads back to this node. Peers can suggest such an address
+// without meaning to: many home networks use the same few private addresses.
+func (c *Conn) isOwn(address netip.AddrPort) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Contains(c.own, address)
 }
 
 // systemAddresses returns the addresses of all network interfaces.

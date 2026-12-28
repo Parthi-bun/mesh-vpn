@@ -1,0 +1,160 @@
+package paths
+
+import (
+	"context"
+	"encoding/binary"
+	"log/slog"
+	"net"
+	"net/netip"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"meshvpn/internal/device"
+	"meshvpn/internal/noise"
+	"meshvpn/internal/probe"
+)
+
+// These tests put the real tunnel on top of the paths.
+
+// tunnel is a host with a tunnel. It is also the tunnel's TUN device.
+type tunnel struct {
+	*host
+	address  netip.Addr
+	outgoing chan []byte
+	arrived  chan struct{} // Receives something for every packet.
+	closed   chan struct{}
+}
+
+func (t *tunnel) Read(b []byte) (int, error) {
+	select {
+	case packet := <-t.outgoing:
+		return copy(b, packet), nil
+	case <-t.closed:
+		return 0, net.ErrClosed
+	}
+}
+
+func (t *tunnel) Write(b []byte) (int, error) { t.arrived <- struct{}{}; return len(b), nil }
+
+func (t *tunnel) Close() error { close(t.closed); return nil }
+
+// connectTunnels puts a tunnel between two hosts that aren't connected yet.
+func (n *internet) connectTunnels(kindA, kindB access) (a, b *tunnel) {
+	n.Helper()
+	keys := map[*tunnel]noise.PrivateKey{}
+	add := func(kind access, address string) *tunnel {
+		key := noise.GeneratePrivateKey()
+		t := &tunnel{
+			host:     n.joinAs(key, kind),
+			address:  netip.MustParseAddr(address),
+			outgoing: make(chan []byte),
+			arrived:  make(chan struct{}, 1000),
+			closed:   make(chan struct{}),
+		}
+		keys[t] = key
+		return t
+	}
+	a, b = add(kindA, "10.90.0.1"), add(kindB, "10.90.0.2")
+	for _, ends := range [][2]*tunnel{{a, b}, {b, a}} {
+		own, peer := ends[0], ends[1]
+		own.SetPeers([]noise.PublicKey{peer.key})
+		d, err := device.New(device.Config{
+			PrivateKey:     keys[own],
+			MTU:            1420,
+			FixedEndpoints: true,
+			Peers: []device.PeerConfig{{
+				PublicKey:  peer.key,
+				Endpoint:   own.StandIn(peer.key),
+				AllowedIPs: []netip.Prefix{netip.PrefixFrom(peer.address, 32)},
+			}},
+		}, own, own.Conn, slog.New(slog.DiscardHandler))
+		if err != nil {
+			n.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { own.Run(); close(done) }()
+		go d.Run(ctx)
+		n.Cleanup(func() { cancel(); <-done })
+		own.connectRelay()
+	}
+	time.Sleep(time.Second)
+	return a, b
+}
+
+// sendPacket sends an IP packet through the tunnel.
+func (t *tunnel) sendPacket(to *tunnel) {
+	packet := make([]byte, 28)
+	packet[0], packet[9] = 0x45, 17
+	binary.BigEndian.PutUint16(packet[2:], uint16(len(packet)))
+	copy(packet[12:], t.address.AsSlice())
+	copy(packet[16:], to.address.AsSlice())
+	t.outgoing <- packet
+}
+
+// TestWireGuardBlocked has a network on the way that lets everything through directly except
+// WireGuard. Pings say that the path works, so the tunnel has to find out.
+func TestWireGuardBlocked(t *testing.T) {
+	for name, blocked := range map[string]func(source netip.Addr, a *tunnel) bool{
+		"both ways": func(netip.Addr, *tunnel) bool { return true },
+		"one way":   func(source netip.Addr, a *tunnel) bool { return source == a.public },
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			n := newInternet(t)
+			a, b := n.connectTunnels(public, public)
+			n.mu.Lock()
+			n.dropData = func(data []byte, source netip.AddrPort) bool {
+				_, isProbe := probe.LabelOf(data)
+				return !isProbe && source != stunServer && blocked(source.Addr(), a)
+			}
+			n.mu.Unlock()
+			for range 60 { // Long enough to find out.
+				a.sendPacket(b)
+				b.sendPacket(a)
+				time.Sleep(time.Second)
+			}
+			for _, to := range []*tunnel{a, b} {
+				for len(to.arrived) > 0 {
+					<-to.arrived
+				}
+			}
+			for range 300 {
+				a.sendPacket(b)
+				b.sendPacket(a)
+				time.Sleep(time.Second)
+			}
+			if !isDirect(a.host, b.host) {
+				t.Error("this should be about a path that seems to work")
+			}
+			if len(a.arrived) != 300 || len(b.arrived) != 300 {
+				t.Errorf("%s: %d and %d of 300 packets have arrived", name, len(a.arrived), len(b.arrived))
+			}
+		})
+	}
+}
+
+// TestHealthyTunnel checks that a tunnel on a direct path leaves the relay alone, except for
+// its handshakes.
+func TestHealthyTunnel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.connectTunnels(public, public)
+		for range 600 {
+			a.sendPacket(b)
+			b.sendPacket(a)
+			time.Sleep(time.Second)
+		}
+		for _, ends := range [][2]*tunnel{{a, b}, {b, a}} {
+			p := ends[0].peers.Load().byKey[ends[1].key]
+			p.mu.Lock()
+			if !p.distrustUntil.IsZero() {
+				t.Error("a direct path that works is distrusted")
+			}
+			p.mu.Unlock()
+			if got := len(ends[0].arrived); got != 600 {
+				t.Errorf("%d of 600 packets have arrived", got)
+			}
+		}
+	})
+}

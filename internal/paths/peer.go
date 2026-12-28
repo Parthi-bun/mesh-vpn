@@ -3,12 +3,14 @@ package paths
 import (
 	"bytes"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"sync"
 	"time"
 
 	"meshvpn/internal/noise"
 	"meshvpn/internal/probe"
+	"meshvpn/internal/wire"
 )
 
 const (
@@ -25,6 +27,15 @@ const (
 	// The same time is how long a candidate has to give a first answer.
 	doubtAfter = 2500 * time.Millisecond
 	deadAfter  = 5 * time.Second
+
+	// Some networks let pings through, but not WireGuard. The tunnel notices when it gets no
+	// answers for 15 seconds, and starts a new handshake. It normally does that only every two
+	// minutes. So if the last handshake was less than rekeyInterval ago, direct paths are
+	// distrusted for a while, and datagrams go through the relay as well. Handshakes with less
+	// than retryInterval in between are attempts at the same one.
+	retryInterval = 10 * time.Second
+	rekeyInterval = time.Minute
+	distrustFor   = 10 * time.Minute
 
 	// idleAfter is how long to keep paths to a peer without having anything to send to it.
 	idleAfter = 2 * time.Minute
@@ -50,6 +61,8 @@ type path struct {
 	// found.
 	lastAnswer time.Time
 	nextPing   time.Time
+	hurry      bool                   // Whether to send the next ping at once.
+	hurried    bool                   // Whether the last one was sent early.
 	pings      map[probe.ID]time.Time // Those without an answer, and when they were sent.
 }
 
@@ -77,15 +90,19 @@ type peer struct {
 
 	paths   map[netip.AddrPort]*path
 	current *path          // Nil if datagrams go through the relay.
-	last    netip.AddrPort // Where the peer was the last time.
+	last    netip.AddrPort // The last path that was proven. It may be from before a restart.
+	heard   netip.AddrPort // Where the last ping came from. Nothing is proven about it.
 	since   time.Time      // When the search for a direct path began.
 	search  time.Duration  // How long it took.
 
 	nextOffer     time.Time
 	offerInterval time.Duration
 
-	// held is the last datagram that could neither be sent directly nor through the relay.
-	// It is most likely the beginning of a handshake, which would take seconds to repeat.
+	lastHandshake time.Time // When the tunnel last started one, or answered one.
+	distrustUntil time.Time
+
+	// held is the last datagram, if there was neither a direct path nor a relay for it. It is
+	// most likely the beginning of a handshake, which would take seconds to repeat.
 	held []byte
 }
 
@@ -157,14 +174,17 @@ func (p *peer) send(datagram []byte) {
 	p.lastUsed = now
 	if !wasInUse {
 		p.searchNow(now)
-		p.try(p.last, now)
 		p.step()
 	}
+	if isHandshake(datagram) {
+		p.noteHandshake(now)
+	}
 	sent := p.current != nil && p.conn.sendDirect(p.current.address, datagram)
-	if !sent || p.current.silent(now) > doubtAfter {
+	if !sent || p.current.silent(now) > doubtAfter || now.Before(p.distrustUntil) {
 		sent = p.conn.sendRelayed(p.key, datagram) || sent
 	}
-	if !sent {
+	p.held = nil // This datagram is newer.
+	if !sent && !p.conn.HasRelay() {
 		p.held = bytes.Clone(datagram)
 	}
 }
@@ -189,26 +209,25 @@ func (p *peer) receiveProbe(datagram []byte, source netip.AddrPort) {
 			return // Pings are about direct paths.
 		}
 		p.conn.sendDirect(source, p.probes.Seal(probe.Pong(message))) // The same ID.
+		// The peer may be here without knowing it, if its NAT has picked a new port.
+		p.heard = source
 		if p.awake(now) {
-			// The peer may be here without knowing it, if its NAT has picked a new port.
 			p.try(source, now)
-		} else {
-			p.last = source // The first candidate, once there is something to send.
 		}
 	case probe.Pong:
 		p.answered(message.ID, now)
 	case probe.Offer:
 		p.wake(now)
 		p.helpUntil = now.Add(deadAfter)
-		for _, address := range message.Addresses {
-			p.try(address, now)
-		}
-		if message.WantsReply {
+		if message.WantsReply { // First, because this also finds out which addresses are its own.
 			p.offer(false)
 			// The peer knows everything now, so there is no hurry to tell it again.
 			if soon := now.Add(minOfferInterval); p.nextOffer.Before(soon) {
 				p.nextOffer = soon
 			}
+		}
+		for _, address := range message.Addresses {
+			p.try(address, now)
 		}
 	}
 	p.step()
@@ -231,7 +250,7 @@ func (p *peer) relayConnected() {
 func (p *peer) moved() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.inUse(time.Now()) {
+	if p.awake(time.Now()) {
 		p.offer(p.current == nil)
 	}
 }
@@ -255,6 +274,25 @@ func (p *peer) wake(now time.Time) {
 	}
 }
 
+// noteHandshake finds out whether the tunnel works, by how often it needs a handshake.
+func (p *peer) noteHandshake(now time.Time) {
+	since := now.Sub(p.lastHandshake)
+	if since < retryInterval {
+		return
+	}
+	p.lastHandshake = now
+	if p.current != nil && since < rekeyInterval {
+		p.log.Info("direct path doesn't seem to work for the tunnel, using the relay as well", "address", p.current.address)
+		p.distrustUntil = now.Add(distrustFor)
+	}
+}
+
+// isHandshake reports whether a datagram from the tunnel is a part of a handshake.
+func isHandshake(datagram []byte) bool {
+	kind, err := wire.Classify(datagram)
+	return err == nil && kind != wire.TypeTransport
+}
+
 // step does whatever is due.
 func (p *peer) step() {
 	now := time.Now()
@@ -262,29 +300,37 @@ func (p *peer) step() {
 		p.sleep()
 		return
 	}
+	maps.DeleteFunc(p.paths, func(_ netip.AddrPort, path *path) bool {
+		return path.silent(now) >= deadAfter
+	})
+	p.use(choose(p.current, p.paths), now)
+
+	// Only the side that has something to send keeps searching. If both did it for the sake
+	// of the other, neither would ever stop.
+	if p.current == nil && p.inUse(now) && !now.Before(p.nextOffer) {
+		p.lookForPeer(now)
+	}
+
 	next := now.Add(pingInterval)
-	for address, path := range p.paths {
-		if path.silent(now) >= deadAfter {
-			delete(p.paths, address)
-			continue
-		}
-		if !now.Before(path.nextPing) {
+	for _, path := range p.paths {
+		if path.hurry || !now.Before(path.nextPing) {
 			p.ping(path, now)
 		}
 		if path.nextPing.Before(next) {
 			next = path.nextPing
 		}
 	}
-	p.use(choose(p.current, p.paths), now)
-
-	// Only the side that has something to send keeps searching. If both did it for the sake
-	// of the other, neither would ever stop.
-	if p.current == nil && p.inUse(now) && !now.Before(p.nextOffer) {
-		p.offer(true)
-		p.nextOffer = now.Add(p.offerInterval)
-		p.offerInterval = min(2*p.offerInterval, maxOfferInterval)
-	}
 	p.timer.Reset(next.Sub(now))
+}
+
+// lookForPeer begins a search wherever the peer might be: where it was, and where it says that
+// it is. Without a relay, the former is the only chance.
+func (p *peer) lookForPeer(now time.Time) {
+	p.try(p.last, now)
+	p.try(p.heard, now)
+	p.offer(true)
+	p.nextOffer = now.Add(p.offerInterval)
+	p.offerInterval = min(2*p.offerInterval, maxOfferInterval)
 }
 
 // sleep forgets all paths. While nothing is sent, NATs forget them as well.
@@ -335,14 +381,18 @@ func (p *peer) offer(wantsReply bool) {
 }
 
 // try makes an address a candidate, and has it pinged at once.
+//
+// If it already is a candidate, there is news about it, which often means that a ping would
+// get through now. But only every other ping may be early. Otherwise a peer could have this
+// node send as many as it likes, and two nodes could keep each other busy.
 func (p *peer) try(address netip.AddrPort, now time.Time) {
 	if known := p.paths[address]; known != nil {
-		if !known.proven {
-			known.nextPing = now
+		if !known.proven && !known.hurried {
+			known.hurry = true
 		}
 		return
 	}
-	if p.probes == nil || !p.conn.usable(address) || len(p.paths) >= maxPaths {
+	if p.probes == nil || !p.conn.usable(address) || p.conn.isOwn(address) || len(p.paths) >= maxPaths {
 		return
 	}
 	p.paths[address] = &path{
@@ -356,6 +406,7 @@ func (p *peer) try(address netip.AddrPort, now time.Time) {
 func (p *peer) ping(path *path, now time.Time) {
 	id := probe.NewID()
 	path.pings[id] = now
+	path.hurry, path.hurried = false, path.hurry
 	path.nextPing = now.Add(punchInterval)
 	if path.proven && path.silent(now) < doubtAfter {
 		path.nextPing = now.Add(pingInterval)

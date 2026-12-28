@@ -14,12 +14,13 @@
 //     through the relay again, and the search starts over.
 //
 // Nobody is believed about where a peer is. An address, whoever it comes from, is only a
-// candidate until the peer has answered from there with its own key.
+// candidate until the peer has proven with its own key that a ping has reached it there.
 package paths
 
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"log/slog"
@@ -42,9 +43,10 @@ const (
 	incomingSize = 256
 )
 
-// standIns is where the peers' stand-in addresses are from. It is reserved for addresses
-// that lead nowhere (RFC 6666), so it can't contain a real one.
-var standIns = netip.MustParsePrefix("100::/64")
+// standIns is where the peers' stand-in addresses are from. It is reserved for documentation
+// (RFC 9637), so it can't contain a real one. It has room for a /64 for each peer, which matters
+// because the tunnel limits how many handshakes it does with one such network.
+var standIns = netip.MustParsePrefix("3fff::/20")
 
 var errUnknownPeer = errors.New("no such peer")
 
@@ -84,11 +86,12 @@ type Conn struct {
 
 	// replacing is held while peers are replaced. It comes before the mutex of any peer.
 	replacing   sync.Mutex
-	lastStandIn uint64
+	lastStandIn uint32
 
 	// mu guards what follows. It comes after the mutex of any peer.
 	mu        sync.Mutex
 	external  externalAddresses
+	own       []netip.AddrPort // Where this node might be reachable, as far as it knows.
 	questions map[stun.TransactionID]chan<- netip.AddrPort
 }
 
@@ -162,11 +165,9 @@ func (c *Conn) SetPeers(keys []noise.PublicKey) {
 	}
 }
 
-func standIn(number uint64) netip.AddrPort {
+func standIn(number uint32) netip.AddrPort {
 	ip := standIns.Addr().As16()
-	for i := range 8 {
-		ip[15-i] = byte(number >> (8 * i))
-	}
+	binary.BigEndian.PutUint32(ip[4:], number) // The last part of the /64.
 	return netip.AddrPortFrom(netip.AddrFrom16(ip), 0)
 }
 
@@ -186,7 +187,8 @@ func (c *Conn) Remember(key noise.PublicKey, address netip.AddrPort) {
 	}
 }
 
-// Remembered returns the last direct path to each peer that has had one.
+// Remembered returns the last direct path to each peer that has had one, now or before Remember
+// was called.
 func (c *Conn) Remembered() map[noise.PublicKey]netip.AddrPort {
 	addresses := make(map[noise.PublicKey]netip.AddrPort)
 	for key, p := range c.peers.Load().byKey {
@@ -245,14 +247,15 @@ func (c *Conn) receive() error {
 		// A dual-stack socket reports IPv4 senders as IPv4-mapped IPv6 addresses.
 		source = netip.AddrPortFrom(source.Addr().Unmap(), source.Port())
 		if !c.receiveAnswer(buffer[:n]) {
-			c.receiveDatagram(buffer[:n], source, netip.AddrPort{})
+			c.receiveDatagram(context.Background(), buffer[:n], source, netip.AddrPort{})
 		}
 	}
 }
 
 // receiveDatagram handles a datagram from a peer. It either came directly from an address, or
-// through the relay on behalf of a stand-in.
-func (c *Conn) receiveDatagram(data []byte, direct, relayed netip.AddrPort) {
+// through the relay on behalf of a stand-in. If the tunnel is busy, this waits until it isn't,
+// the connection is closed or ctx is cancelled.
+func (c *Conn) receiveDatagram(ctx context.Context, data []byte, direct, relayed netip.AddrPort) {
 	if label, ok := probe.LabelOf(data); ok {
 		if p := c.peers.Load().byLabel[label]; p != nil {
 			p.receiveProbe(data, direct)
@@ -266,6 +269,7 @@ func (c *Conn) receiveDatagram(data []byte, direct, relayed netip.AddrPort) {
 	select {
 	case c.incoming <- datagram{bytes.Clone(data), source}:
 	case <-c.closed:
+	case <-ctx.Done():
 	}
 }
 
@@ -278,9 +282,9 @@ func (c *Conn) UseRelay(ctx context.Context, stream io.ReadWriteCloser) error {
 	for _, p := range c.peers.Load().byKey {
 		p.relayConnected()
 	}
-	return link.Run(ctx, func(key noise.PublicKey, data []byte) {
+	return link.Run(ctx, func(ctx context.Context, key noise.PublicKey, data []byte) {
 		if p := c.peers.Load().byKey[key]; p != nil {
-			c.receiveDatagram(data, netip.AddrPort{}, p.standIn)
+			c.receiveDatagram(ctx, data, netip.AddrPort{}, p.standIn)
 		}
 	})
 }

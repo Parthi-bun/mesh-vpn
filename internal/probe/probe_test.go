@@ -2,9 +2,12 @@ package probe
 
 import (
 	"bytes"
+	"errors"
 	"net/netip"
 	"reflect"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"meshvpn/internal/noise"
 	"meshvpn/internal/stun"
@@ -51,6 +54,9 @@ func TestSealAndOpen(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(got, message) {
 			t.Errorf("Open() = %+v, %v, want %+v", got, err, message)
 		}
+		if _, err := receiver.Open(sealed); !errors.Is(err, ErrReplayed) {
+			t.Errorf("Open() of the same message = %v, want %v", err, ErrReplayed)
+		}
 		if bytes.Equal(sealed, sender.Seal(message)) {
 			t.Errorf("%+v: sealed in the same way twice", message)
 		}
@@ -66,14 +72,40 @@ func TestSealAndOpen(t *testing.T) {
 		for i := range sealed {
 			damaged := bytes.Clone(sealed)
 			damaged[i] ^= 1
-			if _, err := receiver.Open(damaged); err == nil {
+			if _, err := receiver.Open(damaged); !errors.Is(err, ErrInvalid) {
 				t.Errorf("%+v: opened after byte %d was changed", message, i)
 			}
-			if _, err := receiver.Open(sealed[:i]); err == nil {
+			if _, err := receiver.Open(sealed[:i]); !errors.Is(err, ErrInvalid) {
 				t.Errorf("%+v: opened after it was cut to %d bytes", message, i)
 			}
 		}
 	}
+}
+
+// TestOrder has messages overtake each other, and the sender restart.
+func TestOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		laptop, phone := newIdentity(t), newIdentity(t)
+		sender, receiver := newChannel(t, laptop, phone), newChannel(t, phone, laptop)
+		var sealed [][]byte
+		for range 100 { // Many of them in the same millisecond.
+			sealed = append(sealed, sender.Seal(Ping{}))
+			time.Sleep(time.Millisecond / 4)
+		}
+		for i := range sealed {
+			if _, err := receiver.Open(sealed[len(sealed)-1-i]); err != nil {
+				t.Errorf("message %d of %d from the end: %v", i, len(sealed), err)
+			}
+		}
+		old := sender.Seal(Ping{})
+		time.Sleep(time.Minute)
+		if _, err := receiver.Open(newChannel(t, laptop, phone).Seal(Ping{})); err != nil {
+			t.Errorf("after the sender has restarted: %v", err)
+		}
+		if _, err := receiver.Open(old); !errors.Is(err, ErrReplayed) {
+			t.Errorf("Open() of a message that is a minute old = %v, want %v", err, ErrReplayed)
+		}
+	})
 }
 
 // TestDistinct makes sure that nothing else on the same socket can be mistaken for a probe,

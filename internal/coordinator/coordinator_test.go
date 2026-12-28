@@ -384,7 +384,7 @@ func (s *server) connectToRelay(n node) (*relay.Link, <-chan string, <-chan stru
 	}
 	link, inbox, ended := relay.NewLink(stream), make(chan string, 10), make(chan struct{})
 	go func() {
-		link.Run(s.Context(), func(_ noise.PublicKey, datagram []byte) { inbox <- string(datagram) })
+		link.Run(s.Context(), func(_ context.Context, _ noise.PublicKey, datagram []byte) { inbox <- string(datagram) })
 		close(ended)
 	}()
 	return link, inbox, ended
