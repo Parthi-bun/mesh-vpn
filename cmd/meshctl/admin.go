@@ -118,7 +118,7 @@ func adminPolicy(ctx context.Context, args []string) error {
 }
 
 func adminRevoke(ctx context.Context, args []string) error {
-	flags := newFlags("admin revoke", "NAME|ID")
+	flags := newFlags("admin revoke", "NAME")
 	a, err := openAdmin(flags, args)
 	if err != nil {
 		return err

@@ -41,6 +41,8 @@ func NewClient(server Server) *Client {
 	return &Client{server: server, http: &http.Client{CheckRedirect: refuseRedirects, Transport: &http.Transport{
 		DialContext:         (&net.Dialer{Timeout: requestTimeout}).DialContext,
 		TLSHandshakeTimeout: requestTimeout,
+		// A hostile server could send little that turns into a lot.
+		DisableCompression: true,
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS13,
 			// This turns off the check against certificate authorities. The one below
@@ -75,6 +77,18 @@ func (c *Client) AddInvite(ctx context.Context, invite signed.Document) error {
 // SetPolicy replaces the policy with a newer one.
 func (c *Client) SetPolicy(ctx context.Context, policy signed.Document) error {
 	return c.do(ctx, PolicyPath, policy, nil)
+}
+
+// Record returns what the server has heard from the administrator. The answer has to be checked:
+// the server may leave something out, or add something.
+func (c *Client) Record(ctx context.Context, admin signed.PrivateKey) (Record, error) {
+	request, err := signed.Sign(admin, recordPurpose, RecordRequest{Server: c.server.Fingerprint[:]})
+	if err != nil {
+		return Record{}, err
+	}
+	var record Record
+	err = c.do(ctx, RecordPath, request, &record)
+	return record, err
 }
 
 // Watch calls update with the state of the mesh, now and after every change, until ctx is

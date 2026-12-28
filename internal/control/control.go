@@ -26,6 +26,7 @@ const (
 	RelayPath   = "/v1/relay"   // Turns the connection into one of package relay.
 	InvitesPath = "/v1/invites" // The body is a signed invite.
 	PolicyPath  = "/v1/policy"  // The body is a signed policy.
+	RecordPath  = "/v1/record"  // The body is a signed RecordRequest.
 )
 
 // RelayProtocol is the name of the relay's protocol in the header that asks for it.
@@ -63,6 +64,35 @@ type JoinRequest struct {
 // JoinResponse contains the invite, which the join key leaves out to stay short.
 type JoinResponse struct {
 	Invite signed.Document `json:"invite"`
+}
+
+// RecordRequest asks for everything that the administrator has decided. The answer is a Record.
+// Members don't get to see all of it, so only the administrator may ask.
+type RecordRequest struct {
+	// Server is the fingerprint of the server that is asked. Otherwise that one could use the
+	// signed request to ask another.
+	Server []byte `json:"server"`
+}
+
+const recordPurpose = "record request v1"
+
+// CheckRecordRequest reports whether the administrator has asked a server for the record.
+func CheckRecordRequest(admin signed.PublicKey, server Fingerprint, document signed.Document) error {
+	var request RecordRequest
+	if err := document.Open(admin, recordPurpose, &request); err != nil {
+		return err
+	}
+	if !bytes.Equal(request.Server, server[:]) {
+		return errors.New("the request is for another server")
+	}
+	return nil
+}
+
+// Record contains the newest policy, if there is one, and all invites that haven't been revoked,
+// used or not.
+type Record struct {
+	Policy  *signed.Document  `json:"policy,omitempty"`
+	Invites []signed.Document `json:"invites"`
 }
 
 // WatchRequest asks for the state of the mesh, now and whenever it changes. The answer is

@@ -27,6 +27,7 @@ import (
 	"meshvpn/internal/filter"
 	"meshvpn/internal/jsonfile"
 	"meshvpn/internal/noise"
+	"meshvpn/internal/pace"
 	"meshvpn/internal/paths"
 )
 
@@ -35,6 +36,12 @@ const (
 	// exactly as long as others, so that they don't all come back in the same moment.
 	minRetryDelay = time.Second
 	maxRetryDelay = time.Minute
+
+	// The server can send updateBurst updates at once, and then one per updateInterval. That is
+	// a lot for a mesh, and a node needs a few in a row to reach a member that has only just
+	// joined. But each is written to the disk, and a hostile server could send them without end.
+	updateBurst    = 50
+	updateInterval = 100 * time.Millisecond
 
 	// saveInterval is the least time between two times of writing down new paths.
 	saveInterval = 10 * time.Second
@@ -184,12 +191,13 @@ func (n *node) save() {
 // followServer keeps the node up to date until ctx is cancelled.
 func (n *node) followServer(ctx context.Context) {
 	client := control.NewClient(n.identity.Server)
-	var updates pacer
+	updates := pace.Pacer{Burst: updateBurst, Interval: updateInterval}
 	keepTrying(ctx, func(succeeded func()) {
 		err := client.Watch(ctx, control.Token(n.identity.Token), func(network control.Network) {
 			succeeded()
-			updates.wait()
-			n.update(network)
+			if updates.Wait(ctx) == nil {
+				n.update(network)
+			}
 		})
 		if ctx.Err() == nil {
 			n.disconnected(err)

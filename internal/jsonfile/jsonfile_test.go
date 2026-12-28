@@ -36,3 +36,20 @@ func TestWriteAndRead(t *testing.T) {
 		t.Errorf("%d files are left, want 1", len(entries))
 	}
 }
+
+// TestFailedWrite replaces a directory, which isn't possible. A node that can't save its state
+// keeps trying, so nothing may be left behind.
+func TestFailedWrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(path, "state"); err == nil {
+		t.Error("Write() replaced a directory")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Errorf("left behind: %v, %v", entries, err)
+	}
+}

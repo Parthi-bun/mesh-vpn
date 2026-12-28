@@ -20,6 +20,7 @@ import (
 
 	"meshvpn/internal/control"
 	"meshvpn/internal/membership"
+	"meshvpn/internal/pace"
 	"meshvpn/internal/policy"
 	"meshvpn/internal/relay"
 	"meshvpn/internal/signed"
@@ -30,6 +31,12 @@ const (
 	readTimeout = 15 * time.Second
 	// writeTimeout is how long a node may take to receive an update.
 	writeTimeout = 15 * time.Second
+
+	// A node gets this many updates at once, and then one per interval, which includes all
+	// changes in the meantime. Every update contains the whole mesh, and any member can cause
+	// one for everybody by connecting again.
+	updateBurst    = 10
+	updateInterval = 2 * time.Second
 )
 
 // Coordinator is the server's state. Use Handler to serve it.
@@ -39,12 +46,39 @@ type Coordinator struct {
 	relay *relay.Server
 	log   *slog.Logger
 
+	// changed says that there is something new to tell nodes, and removed that some of them may
+	// not be members any more.
+	changed, removed *event
+
 	mu sync.Mutex
-	// online contains the connection of every node that is watching. A node may connect
-	// again before the server notices that the old connection is gone.
-	online map[membership.ID]*http.Request
-	// changed is closed, and replaced, whenever there is something new to tell nodes.
-	changed chan struct{}
+	// online contains every node that is watching.
+	online map[membership.ID]*watcher
+}
+
+// watcher is a node's connection, over which it hears about changes.
+type watcher struct{ end context.CancelFunc }
+
+// event wakes up everybody who waits for it, every time that it happens.
+type event struct {
+	mu   sync.Mutex
+	next chan struct{}
+}
+
+func newEvent() *event { return &event{next: make(chan struct{})} }
+
+// wait returns a channel that is closed when the event happens next. Call it before looking at
+// what the event is about, so that no change can be missed.
+func (e *event) wait() <-chan struct{} {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.next
+}
+
+func (e *event) happen() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	close(e.next)
+	e.next = make(chan struct{})
 }
 
 // Open returns a coordinator that keeps its state in a database file, which is created if
@@ -59,16 +93,18 @@ func Open(ctx context.Context, path string, admin signed.PublicKey, log *slog.Lo
 		store:   store,
 		relay:   relay.NewServer(log),
 		log:     log,
-		online:  make(map[membership.ID]*http.Request),
-		changed: make(chan struct{}),
+		online:  make(map[membership.ID]*watcher),
+		changed: newEvent(),
+		removed: newEvent(),
 	}, nil
 }
 
 // Close closes the database. No request may be in progress.
 func (c *Coordinator) Close() error { return c.store.close() }
 
-// Handler returns the server's HTTP interface, as described in package control.
-func (c *Coordinator) Handler() http.Handler {
+// Handler returns the server's HTTP interface, as described in package control. The fingerprint
+// is the one of the certificate that the server uses.
+func (c *Coordinator) Handler(own control.Fingerprint) http.Handler {
 	mux := http.NewServeMux()
 	for pattern, handle := range map[string]func(http.ResponseWriter, *http.Request) error{
 		"POST " + control.JoinPath:    c.join,
@@ -76,19 +112,25 @@ func (c *Coordinator) Handler() http.Handler {
 		"POST " + control.RelayPath:   c.serveRelay,
 		"POST " + control.InvitesPath: c.addInvite,
 		"POST " + control.PolicyPath:  c.setPolicy,
+		"POST " + control.RecordPath: func(w http.ResponseWriter, r *http.Request) error {
+			return c.sendRecord(w, r, own)
+		},
 	} {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			r.Body = http.MaxBytesReader(w, r.Body, control.MaxRequestSize)
-			err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(readTimeout))
-			if err == nil {
-				err = handle(w, r)
-			}
-			if err != nil {
+			if err := handle(w, r); err != nil {
 				c.refuse(w, r, err)
 			}
 		})
 	}
-	return mux
+	// These limits also apply to requests that the server doesn't know.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, control.MaxRequestSize)
+		if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(readTimeout)); err != nil {
+			c.refuse(w, r, err)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // refuse reports an error to the client. It only explains those that the client can do
@@ -127,18 +169,6 @@ func forbidden(err error) error {
 	return &control.Error{Status: http.StatusForbidden, Message: err.Error()}
 }
 
-// notify makes every watching node look at the mesh again.
-func (c *Coordinator) notify() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.notifyLocked()
-}
-
-func (c *Coordinator) notifyLocked() {
-	close(c.changed)
-	c.changed = make(chan struct{})
-}
-
 func (c *Coordinator) join(w http.ResponseWriter, r *http.Request) error {
 	var request control.JoinRequest
 	if err := signed.Decode(r.Body, &request); err != nil {
@@ -148,12 +178,14 @@ func (c *Coordinator) join(w http.ResponseWriter, r *http.Request) error {
 		return badRequest(errors.New("token has the wrong size"))
 	}
 	hash := sha256.Sum256(request.Token)
-	invite, err := c.store.claim(r.Context(), c.admin, request.ID, request.Claim, hash[:])
+	invite, isNew, err := c.store.claim(r.Context(), c.admin, request.ID, request.Claim, hash[:])
 	if err != nil {
 		return err
 	}
-	c.log.Info("node joined", "id", request.ID, "client", r.RemoteAddr)
-	c.notify()
+	if isNew {
+		c.log.Info("node joined", "id", request.ID, "client", r.RemoteAddr)
+		c.changed.happen()
+	}
 	return reply(w, http.StatusOK, control.JoinResponse{Invite: invite})
 }
 
@@ -187,17 +219,34 @@ func (c *Coordinator) setPolicy(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	c.log.Info("policy replaced", "version", p.Version, "rules", len(p.Rules), "revoked", len(p.Revoked))
-	c.notify()
+	c.changed.happen()
+	c.removed.happen()
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
+func (c *Coordinator) sendRecord(w http.ResponseWriter, r *http.Request, own control.Fingerprint) error {
+	var document signed.Document
+	if err := signed.Decode(r.Body, &document); err != nil {
+		return badRequest(err)
+	}
+	if err := control.CheckRecordRequest(c.admin, own, document); err != nil {
+		return forbidden(err)
+	}
+	invites, err := c.store.invites(r.Context())
+	if err != nil {
+		return err
+	}
+	policy, err := c.store.policy(r.Context())
+	if err != nil {
+		return err
+	}
+	return reply(w, http.StatusOK, control.Record{Policy: policy, Invites: invites})
+}
+
 // current returns the state of the mesh, and a channel that is closed once it is outdated.
 func (c *Coordinator) current(ctx context.Context) (control.Network, <-chan struct{}, error) {
-	c.mu.Lock()
-	changed := c.changed // Taken first, so that no change can be missed.
-	c.mu.Unlock()
-
+	changed := c.changed.wait()
 	members, err := c.store.members(ctx)
 	if err != nil {
 		return control.Network{}, nil, err
@@ -232,8 +281,8 @@ func (c *Coordinator) watch(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	c.connected(member.id, r)
-	defer c.disconnected(member.id, r)
+	ctx, connection := c.connected(r.Context(), member.id)
+	defer c.disconnected(member.id, connection)
 	c.log.Info("node connected", "name", member.name, "client", r.RemoteAddr)
 	defer c.log.Info("node disconnected", "name", member.name, "client", r.RemoteAddr)
 
@@ -252,13 +301,17 @@ func (c *Coordinator) watch(w http.ResponseWriter, r *http.Request) error {
 	}
 	heartbeat := time.NewTicker(control.HeartbeatInterval)
 	defer heartbeat.Stop()
+	updates := pace.Pacer{Burst: updateBurst, Interval: updateInterval}
 	for {
-		network, changed, err := c.current(r.Context())
+		if err := updates.Wait(ctx); err != nil {
+			return nil // The node is gone, or has connected again.
+		}
+		network, changed, err := c.current(ctx)
 		if err != nil {
 			c.log.Error("can't read the mesh", "error", err)
 			return nil // It is too late for an error status. The node will try again.
 		}
-		if _, err := c.store.memberByToken(r.Context(), hash); err != nil {
+		if _, err := c.store.memberByToken(ctx, hash); err != nil {
 			return nil // Removed in the meantime. The next attempt will say why.
 		}
 		line, err := json.Marshal(network)
@@ -270,7 +323,7 @@ func (c *Coordinator) watch(w http.ResponseWriter, r *http.Request) error {
 				return nil // The node is gone, so there is nobody to tell.
 			}
 			select {
-			case <-r.Context().Done():
+			case <-ctx.Done():
 				return nil
 			case <-changed:
 				current = false
@@ -326,16 +379,14 @@ func (c *Coordinator) serveRelay(w http.ResponseWriter, r *http.Request) error {
 // waitForRemoval returns when a member has been removed, or when ctx is cancelled.
 func (c *Coordinator) waitForRemoval(ctx context.Context, tokenHash []byte) {
 	for {
-		c.mu.Lock()
-		changed := c.changed // Taken first, so that no change can be missed.
-		c.mu.Unlock()
+		removed := c.removed.wait()
 		if _, err := c.store.memberByToken(ctx, tokenHash); err != nil {
 			return
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-changed:
+		case <-removed:
 		}
 	}
 }
@@ -350,18 +401,33 @@ func tokenHash(r *http.Request) ([]byte, error) {
 	return hash[:], nil
 }
 
-func (c *Coordinator) connected(id membership.ID, connection *http.Request) {
+// connected notes that a node is watching. If it was already, the new connection replaces the
+// old one, which the node may have given up without the server noticing. The context ends with
+// the connection.
+func (c *Coordinator) connected(ctx context.Context, id membership.ID) (context.Context, *watcher) {
+	ctx, end := context.WithCancel(ctx)
+	connection := &watcher{end}
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	previous := c.online[id]
 	c.online[id] = connection
-	c.notifyLocked()
+	c.mu.Unlock()
+	if previous != nil {
+		previous.end()
+	} else {
+		c.changed.happen()
+	}
+	return ctx, connection
 }
 
-func (c *Coordinator) disconnected(id membership.ID, connection *http.Request) {
+func (c *Coordinator) disconnected(id membership.ID, connection *watcher) {
+	connection.end()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.online[id] == connection {
+	isLast := c.online[id] == connection
+	if isLast {
 		delete(c.online, id)
-		c.notifyLocked()
+	}
+	c.mu.Unlock()
+	if isLast {
+		c.changed.happen()
 	}
 }

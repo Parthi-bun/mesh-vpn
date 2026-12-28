@@ -88,7 +88,8 @@ func prepareIdentity(dir string, key control.JoinKey) (identity, error) {
 	case i.joined():
 		return identity{}, ErrAlreadyJoined
 	case err == nil && i.ID == key.Invite.Public():
-		i.Server = key.Server
+		// The invite is the same, but there may have been a typo in the rest.
+		i.Server, i.Admin = key.Server, key.Admin
 		return i, nil
 	}
 	private := noise.GeneratePrivateKey()

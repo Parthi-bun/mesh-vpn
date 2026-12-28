@@ -14,6 +14,8 @@
 package membership
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"regexp"
@@ -55,6 +57,10 @@ type claim struct {
 type Membership struct {
 	Invite signed.Document `json:"invite"`
 	Claim  signed.Document `json:"claim"`
+}
+
+func (m Membership) equal(other Membership) bool {
+	return m.Invite.Equal(other.Invite) && m.Claim.Equal(other.Claim)
 }
 
 // Member is a node whose membership has been checked.
@@ -136,6 +142,11 @@ func (m Membership) Verify(admin signed.PublicKey) (Member, error) {
 	if c.PublicKey == (noise.PublicKey{}) {
 		return Member{}, fmt.Errorf("claim of %s: has no key", invite.Name)
 	}
+	// The server sends every claim to all members, again and again. This keeps a hostile node
+	// from filling it up with white space.
+	if usual, err := json.Marshal(c); err != nil || !bytes.Equal(m.Claim.Payload, usual) {
+		return Member{}, fmt.Errorf("claim of %s: isn't written in the usual way", invite.Name)
+	}
 	return Member{
 		ID:            invite.ID,
 		Name:          invite.Name,
@@ -167,6 +178,12 @@ func NewRoster(admin signed.PublicKey) *Roster { return &Roster{admin: admin} }
 // before. An invite is good for one node, so if two claim the same one, the first wins.
 // Adding a member again changes nothing.
 func (r *Roster) Add(proof Membership) (Member, error) {
+	// The server sends everybody with every update, and checking signatures takes time.
+	for _, e := range r.entries {
+		if e.proof.equal(proof) {
+			return e.member, nil
+		}
+	}
 	member, err := proof.Verify(r.admin)
 	if err != nil {
 		return Member{}, err

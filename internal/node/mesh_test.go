@@ -58,7 +58,7 @@ func newMesh(t *testing.T) *mesh {
 		t.Fatal(err)
 	}
 	m.server.Host = "127.0.0.1:0"
-	m.serve(m.coordinator.Handler())
+	m.serve(m.coordinator.Handler(m.server.Fingerprint))
 	return m
 }
 
@@ -357,7 +357,7 @@ func TestServerAway(t *testing.T) {
 	laptop.mustReach(web, 1000, 53)
 	laptop.mustNotReach(web, 1000, 54)
 
-	m.serve(m.coordinator.Handler())
+	m.serve(m.coordinator.Handler(m.server.Fingerprint))
 	laptop.waitUntil("it is connected again", hasPeers(1))
 }
 
@@ -471,19 +471,35 @@ func TestJoinIsRepeatable(t *testing.T) {
 	}
 	m.stopServer()
 	m.serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		m.coordinator.Handler().ServeHTTP(w, r)
+		m.coordinator.Handler(m.server.Fingerprint).ServeHTTP(w, r)
 		panic(http.ErrAbortHandler) // Drops the answer, which is still in a buffer.
 	}))
 	if err := Join(t.Context(), dir, key); err == nil {
 		t.Fatal("Join() succeeded without an answer")
 	}
 	m.stopServer()
-	m.serve(m.coordinator.Handler())
+	m.serve(m.coordinator.Handler(m.server.Fingerprint))
 	if err := Join(t.Context(), dir, key); err != nil {
 		t.Fatalf("second attempt: %v", err)
 	}
 	if err := Join(t.Context(), dir, key); !errors.Is(err, ErrAlreadyJoined) {
 		t.Errorf("third attempt: %v, want ErrAlreadyJoined", err)
+	}
+}
+
+// TestTypoInJoinKey joins with a key that names the wrong administrator, and then with the
+// right one.
+func TestTypoInJoinKey(t *testing.T) {
+	t.Parallel()
+	m := newMesh(t)
+	key, dir := m.invite("laptop", "10.90.0.1/16"), newDir(t)
+	wrong := key
+	wrong.Admin[0] ^= 1
+	if err := Join(t.Context(), dir, wrong); !errors.Is(err, signed.ErrSignature) {
+		t.Fatalf("Join() with the wrong administrator = %v", err)
+	}
+	if err := Join(t.Context(), dir, key); err != nil {
+		t.Errorf("Join() with the right key = %v", err)
 	}
 }
 

@@ -1,6 +1,7 @@
 package node
 
 import (
+	"encoding/json"
 	"net/netip"
 	"testing"
 	"time"
@@ -15,7 +16,7 @@ import (
 var admin = signed.GenerateKey()
 
 // member returns a node with a certain key, and the private key of its invite.
-func member(t *testing.T, name, address string, key byte) (control.Node, signed.PrivateKey) {
+func member(t testing.TB, name, address string, key byte) (control.Node, signed.PrivateKey) {
 	t.Helper()
 	invite, inviteKey, err := membership.SignInvite(admin, membership.Invite{
 		Name: name, Address: netip.MustParsePrefix(address), Expires: time.Now().Add(time.Hour),
@@ -29,7 +30,7 @@ func member(t *testing.T, name, address string, key byte) (control.Node, signed.
 	}, inviteKey
 }
 
-func claim(t *testing.T, inviteKey signed.PrivateKey, key byte) signed.Document {
+func claim(t testing.TB, inviteKey signed.PrivateKey, key byte) signed.Document {
 	t.Helper()
 	document, err := membership.SignClaim(inviteKey, noise.PublicKey{key})
 	if err != nil {
@@ -38,7 +39,7 @@ func claim(t *testing.T, inviteKey signed.PrivateKey, key byte) signed.Document 
 	return document
 }
 
-func signPolicy(t *testing.T, p policy.Policy) *signed.Document {
+func signPolicy(t testing.TB, p policy.Policy) *signed.Document {
 	t.Helper()
 	document, err := policy.Sign(admin, p)
 	if err != nil {
@@ -47,7 +48,7 @@ func signPolicy(t *testing.T, p policy.Policy) *signed.Document {
 	return &document
 }
 
-func mustNewView(t *testing.T, self control.Node) *view {
+func mustNewView(t testing.TB, self control.Node) *view {
 	t.Helper()
 	v, err := newView(admin.Public(), self.Membership)
 	if err != nil {
@@ -167,4 +168,36 @@ func TestHiddenMember(t *testing.T) {
 	if len(v.online) != 0 {
 		t.Errorf("still online: %v", v.online)
 	}
+}
+
+// FuzzUpdate has the server send anything. Without a signature, it can't change who the members
+// are, or what they may do.
+func FuzzUpdate(f *testing.F) {
+	laptop, _ := member(f, "laptop", "10.90.0.1/16", 1)
+	phone, _ := member(f, "phone", "10.90.0.2/16", 2)
+	network, err := json.Marshal(control.Network{
+		Nodes:  []control.Node{laptop, phone},
+		Policy: signPolicy(f, policy.Policy{Version: 1, Rules: []policy.Rule{{From: []string{"*"}, To: []string{"*"}, Allow: []string{"*"}}}}),
+	})
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(network)
+	f.Add([]byte(`{"nodes":[{}],"policy":{}}`))
+	f.Fuzz(func(t *testing.T, text []byte) {
+		var network control.Network
+		if json.Unmarshal(text, &network) != nil {
+			return
+		}
+		v := mustNewView(t, laptop)
+		v.update(network)
+		for _, other := range v.others() {
+			if other.Name != "phone" || other.PublicKey != (noise.PublicKey{2}) || other.Address.String() != "10.90.0.2/16" {
+				t.Errorf("the server has made up %+v", other)
+			}
+		}
+		if v.policy.Version > 1 || v.policy.Version == 0 && len(v.policy.Rules) > 0 {
+			t.Errorf("the server has made up the policy %+v", v.policy)
+		}
+	})
 }

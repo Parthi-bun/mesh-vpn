@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"meshvpn/internal/control"
+	"meshvpn/internal/jsonfile"
 )
 
 const (
@@ -30,8 +31,9 @@ const (
 // Serve answers requests until ctx is cancelled, which is not an error.
 func (c *Coordinator) Serve(ctx context.Context, listener net.Listener, certificate tls.Certificate) error {
 	server := &http.Server{
-		Handler:           c.Handler(),
+		Handler:           c.Handler(control.FingerprintOf(certificate.Leaf)),
 		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certificate}},
+		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){}, // No HTTP/2: nodes don't use it.
 		ReadHeaderTimeout: readTimeout,
 		IdleTimeout:       idleTimeout,
 		// These are about clients that misbehave or go away.
@@ -103,9 +105,5 @@ func createKey(path string) (*ecdsa.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	return key, errors.Join(pem.Encode(file, &pem.Block{Type: keyBlock, Bytes: der}), file.Sync(), file.Close())
+	return key, jsonfile.WriteText(path, pem.EncodeToMemory(&pem.Block{Type: keyBlock, Bytes: der}))
 }

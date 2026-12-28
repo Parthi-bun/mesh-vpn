@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
-	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // Registers the driver.
@@ -57,8 +56,7 @@ var (
 	errExpired = errors.New("the invite has expired")
 	errUsed    = errors.New("the invite has already been used, or the node is already a member")
 	errOld     = errors.New("there is already a policy with this version or a newer one")
-	errForgets = errors.New("an earlier policy has revoked members that this one doesn't. " +
-		"If it comes from an old copy of the administrator's file, revoke them again")
+	errForgets = errors.New("an earlier policy has revoked members that this one doesn't")
 )
 
 func openStore(ctx context.Context, path string) (*store, error) {
@@ -116,10 +114,11 @@ func (s *store) addInvite(ctx context.Context, invite membership.Invite, documen
 }
 
 // claim makes a node the member that an invite is for, and returns the invite. A node may
-// repeat this, in case it missed the answer.
-func (s *store) claim(ctx context.Context, admin signed.PublicKey, id membership.ID, claim signed.Document, tokenHash []byte) (signed.Document, error) {
-	var invite signed.Document
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+// repeat this, in case it missed the answer. Then it isn't new any more.
+func (s *store) claim(ctx context.Context, admin signed.PublicKey, id membership.ID, claim signed.Document, tokenHash []byte) (
+	invite signed.Document, isNew bool, err error,
+) {
+	err = s.transaction(ctx, func(tx *sql.Tx) error {
 		var encodedInvite string
 		var expires int64
 		var usedBy sql.NullString
@@ -157,9 +156,32 @@ func (s *store) claim(ctx context.Context, admin signed.PublicKey, id membership
 		if err != nil {
 			return err
 		}
+		isNew = true
 		return requireChange(result, errUsed)
 	})
-	return invite, err
+	return invite, isNew, err
+}
+
+// invites returns all invites that haven't been revoked, in the order in which they were added.
+func (s *store) invites(ctx context.Context) ([]signed.Document, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT invite FROM invites ORDER BY rowid`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []signed.Document
+	for rows.Next() {
+		var encoded string
+		var invite signed.Document
+		if err := rows.Scan(&encoded); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(encoded), &invite); err != nil {
+			return nil, err
+		}
+		all = append(all, invite)
+	}
+	return all, rows.Err()
 }
 
 // setPolicy stores a policy that is newer than all others, and removes the members that it
@@ -198,12 +220,11 @@ func (s *store) setPolicy(ctx context.Context, version uint64, revoked []members
 
 // checkForgotten looks for members that were revoked before, but aren't on a new list.
 func checkForgotten(ctx context.Context, tx *sql.Tx, revoked []membership.ID) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM revoked ORDER BY rowid`)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM revoked`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	var forgotten []string
 	for rows.Next() {
 		var text string
 		var id membership.ID
@@ -214,11 +235,8 @@ func checkForgotten(ctx context.Context, tx *sql.Tx, revoked []membership.ID) er
 			return err
 		}
 		if !slices.Contains(revoked, id) {
-			forgotten = append(forgotten, text)
+			return errForgets
 		}
-	}
-	if len(forgotten) > 0 {
-		return fmt.Errorf("%w: %s", errForgets, strings.Join(forgotten, ", "))
 	}
 	return rows.Err()
 }
@@ -250,7 +268,8 @@ func (s *store) memberByToken(ctx context.Context, tokenHash []byte) (login, err
 	if errors.Is(err, sql.ErrNoRows) {
 		return login{}, errUnknown
 	}
-	return m, errors.Join(err, m.id.UnmarshalText([]byte(id)), m.publicKey.UnmarshalText([]byte(publicKey)))
+	err = errors.Join(err, m.id.UnmarshalText([]byte(id)), m.publicKey.UnmarshalText([]byte(publicKey)))
+	return m, err
 }
 
 // member is a membership with its ID, which saves checking the signature to find it out.

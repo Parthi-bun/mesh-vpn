@@ -65,6 +65,11 @@ type Document struct {
 	Signature []byte `json:"signature"`
 }
 
+// Equal reports whether two documents are the same, including their signatures.
+func (d Document) Equal(other Document) bool {
+	return bytes.Equal(d.Payload, other.Payload) && bytes.Equal(d.Signature, other.Signature)
+}
+
 // ErrSignature reports a document that the expected key hasn't signed for this purpose.
 var ErrSignature = errors.New("signature is not valid")
 

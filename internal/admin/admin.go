@@ -1,8 +1,8 @@
 // Package admin is the administrator's side of a mesh. It keeps the key that decides who
 // may join and what members may do, together with a record of these decisions.
 //
-// The record means that nothing has to be asked of the server, which could answer with a
-// lie. The server is only told about new decisions.
+// The server isn't trusted. It is told about new decisions, and asked for those that are
+// missing from the record. Everything that it says has to have the administrator's signature.
 package admin
 
 import (
@@ -47,15 +47,16 @@ func Create(path string, network netip.Prefix) (*Admin, error) {
 	if !network.Addr().Is4() || network.Bits() > 30 {
 		return nil, fmt.Errorf("%v isn't an IPv4 network with room for members", network)
 	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		return nil, errors.Join(fmt.Errorf("%s already exists", path), err)
-	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
 	unlock, err := lock(path)
 	if err != nil {
 		return nil, err
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		unlock()
+		return nil, errors.Join(fmt.Errorf("%s already exists", path), err)
 	}
 	key := signed.GenerateKey()
 	a := &Admin{path: path, state: state{Key: key[:], Network: network.Masked()}, unlock: unlock}
@@ -68,7 +69,10 @@ func Create(path string, network netip.Prefix) (*Admin, error) {
 
 // Open reads an administrator from a file.
 func Open(path string) (*Admin, error) {
-	if _, err := os.Stat(path); err != nil {
+	// The file may be a link, for example to an encrypted disk. Without this, the first change
+	// would replace the link instead of the file.
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
 		return nil, err
 	}
 	unlock, err := lock(path)
@@ -92,8 +96,6 @@ func lock(path string) (unlock func(), err error) { return jsonfile.Lock(path + 
 // Close lets others open the file.
 func (a *Admin) Close() { a.unlock() }
 
-func (a *Admin) save() error { return jsonfile.Write(a.path, a.state) }
-
 func (a *Admin) key() signed.PrivateKey { return signed.PrivateKey(a.state.Key) }
 
 // PublicKey is what everyone else needs to recognise the administrator's decisions.
@@ -111,15 +113,62 @@ func (a *Admin) client() (*control.Client, error) {
 // Connect sets the server. To check that it works for this administrator, Connect sends it
 // the policy.
 func (a *Admin) Connect(ctx context.Context, server control.Server) error {
+	client := control.NewClient(server)
+	if err := a.sync(ctx, client); err != nil {
+		return err
+	}
 	document, err := a.record(a.state.Policy)
 	if err != nil {
 		return err
 	}
-	if err := a.send(ctx, control.NewClient(server), document); err != nil {
+	if err := a.send(ctx, client, document); err != nil {
 		return err
 	}
 	a.state.Server = &server
 	return a.save()
+}
+
+// sync adds decisions that are missing from the record, because it is an old copy, or because
+// the administrator uses another computer as well. Without them, the next policy would undo the
+// last one. The server can hide some, but it can't make any up.
+func (a *Admin) sync(ctx context.Context, client *control.Client) error {
+	record, err := client.Record(ctx, a.key())
+	if err != nil {
+		return err
+	}
+	if record.Policy != nil {
+		p, err := policy.Open(a.PublicKey(), *record.Policy)
+		if err != nil {
+			return fmt.Errorf("the server's answer can't be trusted: %w", err)
+		}
+		if p.Version > a.state.Policy.Version {
+			a.adopt(p)
+		}
+	}
+	for _, document := range record.Invites {
+		invite, err := membership.OpenInvite(a.PublicKey(), document)
+		if err != nil {
+			return fmt.Errorf("the server's answer can't be trusted: %w", err)
+		}
+		isKnown := func(known membership.Invite) bool { return known.ID == invite.ID }
+		if !slices.ContainsFunc(a.state.Invites, isKnown) {
+			a.state.Invites = append(a.state.Invites, invite)
+		}
+	}
+	return a.save()
+}
+
+// adopt replaces the policy on record with a newer one. If that lacks a revocation, it has to
+// be a part of the next one.
+func (a *Admin) adopt(newer policy.Policy) {
+	revoked := a.state.Policy.Revoked
+	a.state.Policy, a.state.Unconfirmed = newer, false
+	for _, id := range revoked {
+		if !slices.Contains(newer.Revoked, id) {
+			a.state.Policy.Revoked = append(a.state.Policy.Revoked, id)
+			a.state.Unconfirmed = true
+		}
+	}
 }
 
 // Invite allows one node to join within a certain time. The node gets the lowest address
@@ -128,6 +177,9 @@ func (a *Admin) Connect(ctx context.Context, server control.Server) error {
 func (a *Admin) Invite(ctx context.Context, name string, tags []string, valid time.Duration) (control.JoinKey, error) {
 	client, err := a.client()
 	if err != nil {
+		return control.JoinKey{}, err
+	}
+	if err := a.sync(ctx, client); err != nil {
 		return control.JoinKey{}, err
 	}
 	if len(a.state.Invites) == control.MaxNodes {
@@ -142,7 +194,11 @@ func (a *Admin) Invite(ctx context.Context, name string, tags []string, valid ti
 	}
 	// The new node will insist on a policy that is at least as new as this one.
 	if a.state.Unconfirmed {
-		if err := a.publish(ctx, a.state.Policy); err != nil {
+		policy, err := a.record(a.state.Policy)
+		if err == nil {
+			err = a.send(ctx, client, policy)
+		}
+		if err != nil {
 			return control.JoinKey{}, err
 		}
 	}
@@ -193,45 +249,48 @@ func (a *Admin) freeAddress() (netip.Prefix, error) {
 
 // SetRules replaces the rules of the policy.
 func (a *Admin) SetRules(ctx context.Context, rules []policy.Rule) error {
-	p := a.state.Policy
-	p.Rules = rules
-	return a.publish(ctx, p)
+	return a.changePolicy(ctx, func(p *policy.Policy) error {
+		p.Rules = rules
+		return nil
+	})
 }
 
 // Revoke removes a member, or withdraws an invite that hasn't been used. This can't be
-// undone, but the name and address become free for a new invite. Instead of a name, it also
-// takes an ID, in case the record comes from an old copy that lacks the member.
-func (a *Admin) Revoke(ctx context.Context, who string) error {
-	var id membership.ID
-	if i := a.find(who); i >= 0 {
-		id = a.state.Invites[i].ID
-	} else if err := id.UnmarshalText([]byte(who)); err != nil {
-		return fmt.Errorf("there is no member or invite with the name %q", who)
-	}
-	p := a.state.Policy
-	// It is already there if an earlier attempt has failed.
-	if !slices.Contains(p.Revoked, id) {
-		p.Revoked = append(slices.Clone(p.Revoked), id)
-	}
-	if err := a.publish(ctx, p); err != nil {
-		return err
-	}
-	a.state.Invites = slices.DeleteFunc(a.state.Invites, func(invite membership.Invite) bool { return invite.ID == id })
-	return a.save()
+// undone, but the name and address become free for a new invite.
+func (a *Admin) Revoke(ctx context.Context, name string) error {
+	return a.changePolicy(ctx, func(p *policy.Policy) error {
+		i := a.find(name)
+		if i < 0 {
+			return fmt.Errorf("there is no member or invite with the name %q", name)
+		}
+		// It is already there if an earlier attempt has failed.
+		if id := a.state.Invites[i].ID; !slices.Contains(p.Revoked, id) {
+			p.Revoked = append(slices.Clone(p.Revoked), id)
+		}
+		return nil
+	})
 }
 
-// publish puts a policy in force.
-func (a *Admin) publish(ctx context.Context, p policy.Policy) error {
+// changePolicy puts a changed policy in force. If the server is away, the change is recorded
+// all the same.
+func (a *Admin) changePolicy(ctx context.Context, change func(*policy.Policy) error) error {
+	client, problem := a.client()
+	if problem == nil {
+		problem = a.sync(ctx, client)
+	}
+	p := a.state.Policy
+	if err := change(&p); err != nil {
+		return errors.Join(err, problem)
+	}
 	document, err := a.record(p)
 	if err != nil {
 		return err
 	}
-	client, err := a.client()
-	if err == nil {
-		err = a.send(ctx, client, document)
+	if problem == nil {
+		problem = a.send(ctx, client, document)
 	}
-	if err != nil {
-		return fmt.Errorf("%w (the decision is on record, and will be a part of the next one)", err)
+	if problem != nil {
+		return fmt.Errorf("%w (the decision is on record, and will be a part of the next one)", problem)
 	}
 	return nil
 }
@@ -255,4 +314,15 @@ func (a *Admin) send(ctx context.Context, client *control.Client, policy signed.
 	}
 	a.state.Unconfirmed = false
 	return a.save()
+}
+
+// save stores the state. Members stay on record until their revocation is in force, so that it
+// can be repeated.
+func (a *Admin) save() error {
+	if !a.state.Unconfirmed {
+		a.state.Invites = slices.DeleteFunc(a.state.Invites, func(invite membership.Invite) bool {
+			return slices.Contains(a.state.Policy.Revoked, invite.ID)
+		})
+	}
+	return jsonfile.Write(a.path, a.state)
 }

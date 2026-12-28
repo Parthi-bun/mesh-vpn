@@ -2,14 +2,18 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +22,7 @@ import (
 	"meshvpn/internal/membership"
 	"meshvpn/internal/noise"
 	"meshvpn/internal/policy"
+	"meshvpn/internal/signed"
 )
 
 func create(t *testing.T, network string) *Admin {
@@ -159,33 +164,47 @@ func TestRevoke(t *testing.T) {
 	}
 }
 
+// serveRecord runs a server that says it has a certain record, and fails at everything else.
+func serveRecord(t *testing.T, record control.Record) control.Server {
+	t.Helper()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == control.RecordPath {
+			json.NewEncoder(w).Encode(record)
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+	return control.Server{Host: server.Listener.Addr().String(), Fingerprint: control.FingerprintOf(server.Certificate())}
+}
+
 // TestUnconfirmedInvite loses contact with the server while inviting a node.
 func TestUnconfirmedInvite(t *testing.T) {
 	a := create(t, "10.90.0.0/16")
 	if _, err := a.Invite(t.Context(), "laptop", nil, time.Hour); !errors.Is(err, errNoServer) {
 		t.Errorf("Invite() without a server = %v", err)
 	}
-	server, stop := startServer(t, a)
-	if err := a.Connect(t.Context(), server); err != nil {
-		t.Fatal(err)
-	}
-	stop()
+	server := serveRecord(t, control.Record{})
+	a.state.Server = &server
 	if _, err := a.Invite(t.Context(), "laptop", nil, time.Hour); err == nil {
-		t.Fatal("Invite() succeeded without a server")
+		t.Fatal("Invite() succeeded although the server has failed")
 	}
 	a = reopen(t, a)
 	if a.find("laptop") < 0 {
 		t.Fatal("there is no record of an invite that the server may have")
 	}
 	if err := a.Revoke(t.Context(), "laptop"); err == nil {
-		t.Fatal("Revoke() succeeded without a server")
+		t.Fatal("Revoke() succeeded although the server has failed")
+	}
+	if a.find("laptop") < 0 {
+		t.Error("the revocation can't be repeated")
 	}
 	replacement, _ := startServer(t, a)
 	if err := a.Connect(t.Context(), replacement); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Revoke(t.Context(), "laptop"); err != nil {
-		t.Errorf("revoking an invite that the server never got: %v", err)
+	if a.find("laptop") >= 0 {
+		t.Error("the invite is still there, although its revocation is in force")
 	}
 	a.mustInvite(t, "laptop")
 }
@@ -217,12 +236,6 @@ func TestUnconfirmedDecisions(t *testing.T) {
 	if p := a.state.Policy; p.Version <= attempted || len(p.Rules) != 1 || !slices.Equal(p.Revoked, []membership.ID{stolen.Invite.Public()}) {
 		t.Errorf("the next policy is %+v", p)
 	}
-	if err := a.Revoke(t.Context(), "laptop"); err != nil {
-		t.Errorf("repeating the revocation: %v", err)
-	}
-	if n := len(a.state.Policy.Revoked); n != 1 {
-		t.Errorf("one member has been revoked %d times", n)
-	}
 }
 
 // TestInviteComesAfterThePolicy invites a node while the server lacks the newest policy.
@@ -242,8 +255,8 @@ func TestInviteComesAfterThePolicy(t *testing.T) {
 	}
 }
 
-// TestOldCopy continues with a copy of the file from the very beginning, which knows
-// neither the server nor the member that has been revoked since.
+// TestOldCopy continues with a copy of the file from the very beginning. It lacks the server,
+// the rules, a member that has joined since, and one that has been revoked.
 func TestOldCopy(t *testing.T) {
 	a := create(t, "10.90.0.0/16")
 	old, err := os.ReadFile(a.path)
@@ -255,24 +268,149 @@ func TestOldCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	stolen := a.mustInvite(t, "laptop").Invite.Public()
+	a.mustInvite(t, "phone")
 	if err := a.Revoke(t.Context(), "laptop"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(a.path, old, 0o600); err != nil {
+	rules := []policy.Rule{{From: []string{"phone"}, To: []string{"web"}, Allow: []string{"icmp"}}}
+	if err := a.SetRules(t.Context(), rules); err != nil {
 		t.Fatal(err)
 	}
-	a = reopen(t, a)
-	if err := a.Connect(t.Context(), server); err == nil || !strings.Contains(err.Error(), stolen.String()) {
-		t.Fatalf("Connect() = %v, want an error that names the revoked member", err)
+	for name, decide := range map[string]func(*Admin) error{
+		"connecting": func(a *Admin) error { return a.Connect(t.Context(), server) },
+		"inviting": func(a *Admin) error {
+			_, err := a.Invite(t.Context(), "tablet", nil, time.Hour)
+			return err
+		},
+		"revoking": func(a *Admin) error { return a.Revoke(t.Context(), "phone") },
+	} {
+		if err := os.WriteFile(a.path, old, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a = reopen(t, a)
+		a.state.Server = &server
+		if err := decide(a); err != nil {
+			t.Errorf("%s with an old copy: %v", name, err)
+		}
+		if p := a.state.Policy; !reflect.DeepEqual(p.Rules, rules) || !slices.Contains(p.Revoked, stolen) {
+			t.Errorf("%s with an old copy has changed the policy to %+v", name, p)
+		}
+		taken := make(map[netip.Addr]bool)
+		for _, invite := range a.state.Invites {
+			if invite.ID == stolen || taken[invite.Address.Addr()] {
+				t.Errorf("%s with an old copy: the invites are %+v", name, a.state.Invites)
+			}
+			taken[invite.Address.Addr()] = true
+		}
+		if name != "revoking" && a.find("phone") < 0 && !slices.ContainsFunc(a.state.Policy.Revoked, func(id membership.ID) bool { return id != stolen }) {
+			t.Errorf("%s with an old copy: there is no trace of the phone", name)
+		}
 	}
-	if err := a.Revoke(t.Context(), stolen.String()); !errors.Is(err, errNoServer) {
-		t.Errorf("Revoke() without a server = %v", err)
+}
+
+// TestFastClock continues after a decision on another computer, whose clock is a day ahead.
+func TestFastClock(t *testing.T) {
+	a := connected(t, "10.90.0.0/16")
+	ahead := policy.Policy{Version: uint64(time.Now().Add(24 * time.Hour).Unix())}
+	document, err := policy.Sign(a.key(), ahead)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := a.Connect(t.Context(), server); err != nil {
-		t.Errorf("Connect() after repeating the revocation = %v", err)
+	if err := control.NewClient(*a.state.Server).SetPolicy(t.Context(), document); err != nil {
+		t.Fatal(err)
 	}
-	if !slices.Contains(a.state.Policy.Revoked, stolen) {
-		t.Errorf("the policy is %+v", a.state.Policy)
+	if err := a.SetRules(t.Context(), nil); err != nil || a.state.Policy.Version != ahead.Version+1 {
+		t.Errorf("SetRules() = %v, version %d, want %d", err, a.state.Policy.Version, ahead.Version+1)
+	}
+}
+
+// TestDishonestServer asks a server for the record that would like to change it.
+func TestDishonestServer(t *testing.T) {
+	a := connected(t, "10.90.0.0/16")
+	everything := []policy.Rule{{From: []string{"*"}, To: []string{"*"}, Allow: []string{"*"}}}
+	if err := a.SetRules(t.Context(), everything); err != nil {
+		t.Fatal(err)
+	}
+	oldPolicy, err := policy.Sign(a.key(), a.state.Policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stolenID := a.mustInvite(t, "laptop").Invite.Public()
+	a.mustInvite(t, "phone")
+	honest, err := control.NewClient(*a.state.Server).Record(t.Context(), a.key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(a.Revoke(t.Context(), "laptop"), a.SetRules(t.Context(), nil)); err != nil {
+		t.Fatal(err)
+	}
+
+	server := serveRecord(t, control.Record{Policy: &oldPolicy, Invites: honest.Invites})
+	if err := a.sync(t.Context(), control.NewClient(server)); err != nil {
+		t.Errorf("sync() with old decisions = %v", err)
+	}
+	if a.find("laptop") >= 0 || a.find("phone") < 0 || len(a.state.Policy.Rules) != 0 || !slices.Contains(a.state.Policy.Revoked, stolenID) {
+		t.Errorf("the server has changed the record to %+v", a.state)
+	}
+
+	stranger := signed.GenerateKey()
+	forgedPolicy, err := policy.Sign(stranger, policy.Policy{Version: math.MaxUint64, Rules: everything})
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedInvite, _, err := membership.SignInvite(stranger, membership.Invite{Name: "intruder", Address: netip.MustParsePrefix("10.90.0.9/16")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, record := range map[string]control.Record{
+		"policy": {Policy: &forgedPolicy},
+		"invite": {Invites: []signed.Document{forgedInvite}},
+	} {
+		if err := a.sync(t.Context(), control.NewClient(serveRecord(t, record))); !errors.Is(err, signed.ErrSignature) {
+			t.Errorf("sync() with a forged %s = %v, want %v", name, err, signed.ErrSignature)
+		}
+	}
+	if a.find("intruder") >= 0 || len(a.state.Policy.Rules) != 0 {
+		t.Errorf("the server has made up a decision: %+v", a.state)
+	}
+}
+
+// TestAdopt has two computers decide at once. The newer rules win, but nobody who has been
+// revoked on one of them comes back.
+func TestAdopt(t *testing.T) {
+	a := &Admin{state: state{Policy: policy.Policy{Version: 1, Revoked: []membership.ID{{1}, {2}}}, Unconfirmed: true}}
+	a.adopt(policy.Policy{Version: 2, Revoked: []membership.ID{{2}, {3}}})
+	if p := a.state.Policy; !a.state.Unconfirmed || !slices.Equal(p.Revoked, []membership.ID{{2}, {3}, {1}}) {
+		t.Errorf("the policy is %+v, unconfirmed: %t", p, a.state.Unconfirmed)
+	}
+	a.adopt(policy.Policy{Version: 3, Revoked: []membership.ID{{1}, {2}, {3}}})
+	if a.state.Unconfirmed || a.state.Policy.Version != 3 {
+		t.Errorf("the policy is %+v, unconfirmed: %t", a.state.Policy, a.state.Unconfirmed)
+	}
+}
+
+// TestLinkedFile keeps the file elsewhere, for example on an encrypted disk.
+func TestLinkedFile(t *testing.T) {
+	a := connected(t, "10.90.0.0/16")
+	a.Close()
+	link := filepath.Join(t.TempDir(), "admin.json")
+	if err := os.Symlink(a.path, link); err != nil {
+		t.Fatal(err)
+	}
+	linked, err := Open(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(a.path); err == nil {
+		t.Error("two processes can open the same file under different names")
+	}
+	linked.mustInvite(t, "laptop")
+	linked.Close()
+	if again := reopen(t, a); again.find("laptop") < 0 {
+		t.Error("the invite isn't in the file behind the link")
+	}
+	if _, err := Create(link, netip.MustParsePrefix("10.90.0.0/16")); err == nil {
+		t.Error("Create() replaced a link")
 	}
 }
 

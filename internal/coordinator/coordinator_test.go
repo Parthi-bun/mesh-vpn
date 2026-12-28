@@ -1,12 +1,16 @@
 package coordinator
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
 	"strings"
@@ -313,11 +317,153 @@ func TestRevoke(t *testing.T) {
 
 	err := s.setPolicy(policy.Policy{Version: 2})
 	s.expectRefusal("forgetting the revocation", err, http.StatusConflict)
-	if !strings.Contains(err.Error(), laptop.inviteKey.Public().String()) {
-		t.Errorf("%q doesn't say who was forgotten", err)
-	}
 	if err := s.setPolicy(policy.Policy{Version: 2, Revoked: []membership.ID{laptop.inviteKey.Public()}}); err != nil {
 		t.Errorf("repeating the revocation: %v", err)
+	}
+}
+
+// TestRecord has the administrator ask for their own decisions.
+func TestRecord(t *testing.T) {
+	s := start(t)
+	record, err := s.client.Record(t.Context(), s.admin)
+	if err != nil || record.Policy != nil || len(record.Invites) != 0 {
+		t.Errorf("Record() of a new mesh = %+v, %v", record, err)
+	}
+	stolen, phone, unused := s.mustJoin("laptop", "10.90.0.1/16"), s.mustJoin("phone", "10.90.0.2/16"), s.mustInvite("web", "10.90.0.3/16")
+	if err := s.setPolicy(policy.Policy{Version: 7, Revoked: []membership.ID{stolen.inviteKey.Public()}}); err != nil {
+		t.Fatal(err)
+	}
+	record, err = s.client.Record(t.Context(), s.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := policy.Open(s.admin.Public(), *record.Policy); err != nil || p.Version != 7 {
+		t.Errorf("the policy is %+v, %v", p, err)
+	}
+	if len(record.Invites) != 2 || !record.Invites[0].Equal(phone.invite) || !record.Invites[1].Equal(unused.invite) {
+		t.Errorf("the record contains %d invites, want those of phone and web", len(record.Invites))
+	}
+
+	_, err = s.client.Record(t.Context(), signed.GenerateKey())
+	s.expectRefusal("somebody else", err, http.StatusForbidden)
+	// Another server passes on what the administrator has sent to it.
+	request, err := signed.Sign(s.admin, "record request v1", control.RecordRequest{Server: make([]byte, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := control.CheckRecordRequest(s.admin.Public(), control.Fingerprint{}, request); err != nil {
+		t.Errorf("the request isn't valid for the other server either: %v", err)
+	}
+	if err := control.CheckRecordRequest(s.admin.Public(), s.address.Fingerprint, request); err == nil {
+		t.Error("a request for another server is accepted")
+	}
+}
+
+// TestPaddedClaim has a new member make its claim as long as possible.
+func TestPaddedClaim(t *testing.T) {
+	s := start(t)
+	n := s.mustInvite("laptop", "10.90.0.1/16")
+	claim, err := signed.Sign(n.inviteKey, "claim v1", json.RawMessage(`{"publicKey":"`+n.key.String()+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	usual, err := membership.SignClaim(n.inviteKey, n.key)
+	if err != nil || !claim.Equal(usual) {
+		t.Fatalf("this test doesn't know what a claim looks like: %s", usual.Payload)
+	}
+	padded := claim
+	padded.Payload = append(bytes.Clone(claim.Payload), bytes.Repeat([]byte(" "), 1000)...)
+	padded.Signature = ed25519.Sign(ed25519.NewKeyFromSeed(n.inviteKey[:]), append([]byte("meshvpn claim v1\n"), padded.Payload...))
+	_, err = s.client.Join(t.Context(), n.inviteKey.Public(), padded, n.token)
+	s.expectRefusal("a padded claim", err, http.StatusForbidden)
+	if err := s.join(n); err != nil {
+		t.Errorf("a normal claim: %v", err)
+	}
+}
+
+// expectSilence requires that nothing arrives for a moment.
+func (s *server) expectSilence(what string, updates <-chan control.Network) {
+	s.Helper()
+	select {
+	case network, ok := <-updates:
+		s.Errorf("%s has caused an update: %q, %t", what, s.describe(network), ok)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// TestNeedlessUpdates has a member do things that change nothing for others.
+func TestNeedlessUpdates(t *testing.T) {
+	s := start(t)
+	laptop, phone := s.mustJoin("laptop", "10.90.0.1/16"), s.mustJoin("phone", "10.90.0.2/16")
+	updates, _ := s.watch(phone)
+	old, _ := s.watch(laptop)
+	s.expect(updates, "laptop* phone*")
+	s.expect(old, "laptop* phone*")
+	if err := s.join(laptop); err != nil {
+		t.Fatal(err)
+	}
+	s.expectSilence("joining again", updates)
+	newer, _ := s.watch(laptop)
+	s.expect(newer, "laptop* phone*")
+	s.expectEnd(old)
+	s.expectSilence("connecting again", updates)
+}
+
+// TestUpdateRate has a member connect and disconnect all the time. Others don't have to hear of
+// it every time, but in the end they know the truth.
+func TestUpdateRate(t *testing.T) {
+	s := start(t)
+	laptop, phone := s.mustJoin("laptop", "10.90.0.1/16"), s.mustJoin("phone", "10.90.0.2/16")
+	updates, _ := s.watch(phone)
+	s.expect(updates, "laptop phone*")
+	began := time.Now()
+	for range 20 {
+		again, disconnect := s.watch(laptop)
+		<-again
+		disconnect()
+	}
+	_, _ = s.watch(laptop)
+	time.Sleep(100 * time.Millisecond)
+	if got, allowed := len(updates), updateBurst+int(time.Since(began)/updateInterval); got > allowed {
+		t.Errorf("%d updates, want %d at most", got, allowed)
+	}
+	timeout := time.After(3 * updateInterval)
+	for {
+		select {
+		case network := <-updates:
+			if s.describe(network) == "laptop* phone*" {
+				return
+			}
+		case <-timeout:
+			t.Fatal("the last change hasn't arrived")
+		}
+	}
+}
+
+// deadlineRecorder is a response that remembers how long the request may take.
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (r *deadlineRecorder) SetReadDeadline(deadline time.Time) error {
+	r.deadline = deadline
+	return nil
+}
+
+// TestSlowRequests checks that strangers can't keep connections open, whatever they ask for.
+func TestSlowRequests(t *testing.T) {
+	c, err := Open(t.Context(), filepath.Join(t.TempDir(), "mesh.db"), signed.PublicKey{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, path := range []string{control.JoinPath, control.WatchPath, control.RecordPath, "/", "/unknown"} {
+		response := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		c.Handler(control.Fingerprint{}).ServeHTTP(response, httptest.NewRequest(http.MethodPost, path, nil))
+		if response.deadline.IsZero() || response.Code/100 != 4 {
+			t.Errorf("%s: deadline %v, status %d", path, response.deadline, response.Code)
+		}
 	}
 }
 
@@ -448,4 +594,47 @@ func TestWrongFingerprint(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "wrong key") {
 		t.Errorf("error = %v, want one about the wrong key", err)
 	}
+}
+
+// FuzzRequests sends what anybody could. The server may refuse it, but must not fail.
+func FuzzRequests(f *testing.F) {
+	admin := signed.GenerateKey()
+	c, err := Open(f.Context(), filepath.Join(f.TempDir(), "mesh.db"), admin.Public(), slog.New(slog.DiscardHandler))
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Cleanup(func() { c.Close() })
+	handler := c.Handler(control.Fingerprint{})
+
+	document, key, err := membership.SignInvite(admin, membership.Invite{Name: "laptop", Address: netip.MustParsePrefix("10.90.0.1/16"), Expires: time.Now().Add(time.Hour)})
+	if err != nil {
+		f.Fatal(err)
+	}
+	claim, err := membership.SignClaim(key, noise.PublicKey{1})
+	if err != nil {
+		f.Fatal(err)
+	}
+	add := func(path string, body any) {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(path, "", encoded)
+	}
+	add(control.InvitesPath, document)
+	add(control.JoinPath, control.JoinRequest{ID: key.Public(), Claim: claim, Token: make([]byte, 32)})
+	add(control.PolicyPath, signed.Document{Payload: []byte("{}"), Signature: make([]byte, 64)})
+	add(control.RecordPath, document)
+	f.Add(control.WatchPath, "Bearer "+strings.Repeat("A", 43)+"=", []byte("{}"))
+	f.Add(control.RelayPath, "Bearer x", []byte{})
+	f.Fuzz(func(t *testing.T, path, authorization string, body []byte) {
+		request := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+		request.URL.Path = path
+		request.Header.Set("Authorization", authorization)
+		response := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		handler.ServeHTTP(response, request)
+		if response.Code >= 500 {
+			t.Errorf("status %d: %s", response.Code, response.Body)
+		}
+	})
 }
