@@ -1,0 +1,383 @@
+package paths
+
+import (
+	"bytes"
+	"log/slog"
+	"net/netip"
+	"sync"
+	"time"
+
+	"meshvpn/internal/noise"
+	"meshvpn/internal/probe"
+)
+
+const (
+	// punchInterval is how often to ping a candidate. It takes several pings, because the
+	// first ones often only open a NAT. A NAT may also need a moment to sort itself out
+	// after two pings have crossed in it.
+	punchInterval = 200 * time.Millisecond
+	// pingInterval is how often to ping a path that works. That also keeps NATs on the way
+	// from forgetting it, which some do after 30 seconds.
+	pingInterval = time.Second
+
+	// If a path has been silent for doubtAfter, datagrams also go through the relay, just in
+	// case. The tunnel ignores whatever arrives twice. After deadAfter, the path is given up.
+	// The same time is how long a candidate has to give a first answer.
+	doubtAfter = 2500 * time.Millisecond
+	deadAfter  = 5 * time.Second
+
+	// idleAfter is how long to keep paths to a peer without having anything to send to it.
+	idleAfter = 2 * time.Minute
+
+	// While there is no direct path, the search is repeated, less and less often.
+	minOfferInterval = 5 * time.Second
+	maxOfferInterval = time.Minute
+
+	// maxPaths keeps a hostile member from having this node ping half the internet.
+	maxPaths = 2 * probe.MaxAddresses
+
+	// latencyWeight is how much of the old latency remains with every new measurement.
+	latencyWeight = 0.75
+)
+
+// path is an address of a peer, together with what is known about it.
+type path struct {
+	address netip.AddrPort
+	// proven means that the peer has answered from here. Until then, it is a candidate.
+	proven  bool
+	latency time.Duration
+	// lastAnswer is when the last answer arrived or, before the first, when the address was
+	// found.
+	lastAnswer time.Time
+	nextPing   time.Time
+	pings      map[probe.ID]time.Time // Those without an answer, and when they were sent.
+}
+
+func (p *path) silent(now time.Time) time.Duration { return now.Sub(p.lastAnswer) }
+
+// peer is everything known about the ways to one peer.
+//
+// All of its work happens in step, which does whatever is due. Events change what is known and
+// then call it, and while the peer is awake, a timer does the same at least once per second.
+type peer struct {
+	conn    *Conn
+	log     *slog.Logger
+	key     noise.PublicKey
+	standIn netip.AddrPort
+	probes  *probe.Channel // Nil if the peer's key can't be used for this.
+
+	mu      sync.Mutex
+	stopped bool
+	timer   *time.Timer
+
+	// lastUsed is when the tunnel last sent something.
+	lastUsed time.Time
+	// helpUntil is how long to stay awake because the peer is looking for a path.
+	helpUntil time.Time
+
+	paths   map[netip.AddrPort]*path
+	current *path          // Nil if datagrams go through the relay.
+	last    netip.AddrPort // Where the peer was the last time.
+	since   time.Time      // When the search for a direct path began.
+	search  time.Duration  // How long it took.
+
+	nextOffer     time.Time
+	offerInterval time.Duration
+
+	// held is the last datagram that could neither be sent directly nor through the relay.
+	// It is most likely the beginning of a handshake, which would take seconds to repeat.
+	held []byte
+}
+
+func newPeer(c *Conn, key noise.PublicKey, standIn netip.AddrPort) *peer {
+	p := &peer{
+		conn:    c,
+		log:     c.log.With("peer", key),
+		key:     key,
+		standIn: standIn,
+		paths:   make(map[netip.AddrPort]*path),
+	}
+	var err error
+	if p.probes, err = probe.NewChannel(c.config.Identity, key); err != nil {
+		p.log.Warn("can only use the relay", "reason", err)
+	}
+	p.timer = time.AfterFunc(time.Hour, func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.step()
+	})
+	p.timer.Stop()
+	return p
+}
+
+func (p *peer) stop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stopped = true
+	p.sleep()
+}
+
+func (p *peer) remember(address netip.AddrPort) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.last.IsValid() {
+		p.last = address
+	}
+}
+
+func (p *peer) remembered() netip.AddrPort {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.last
+}
+
+func (p *peer) route() Route {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	route := Route{InUse: p.inUse(time.Now())}
+	if p.current != nil {
+		route.Direct, route.Latency, route.Search = p.current.address, p.current.latency, p.search
+	}
+	return route
+}
+
+// Events. They lock mu.
+
+// send is the event that the tunnel has a datagram for the peer. It never fails: like any
+// network, it may lose the datagram.
+func (p *peer) send(datagram []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stopped {
+		return
+	}
+	now := time.Now()
+	wasInUse := p.inUse(now)
+	p.wake(now)
+	p.lastUsed = now
+	if !wasInUse {
+		p.searchNow(now)
+		p.try(p.last, now)
+		p.step()
+	}
+	sent := p.current != nil && p.conn.sendDirect(p.current.address, datagram)
+	if !sent || p.current.silent(now) > doubtAfter {
+		sent = p.conn.sendRelayed(p.key, datagram) || sent
+	}
+	if !sent {
+		p.held = bytes.Clone(datagram)
+	}
+}
+
+// receiveProbe is the event that a probe has arrived, directly from an address or, if that
+// isn't valid, through the relay.
+func (p *peer) receiveProbe(datagram []byte, source netip.AddrPort) {
+	message, err := p.probes.Open(datagram)
+	if err != nil {
+		p.log.Debug("dropped probe", "source", source, "reason", err)
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stopped {
+		return
+	}
+	now := time.Now()
+	switch message := message.(type) {
+	case probe.Ping:
+		if !source.IsValid() {
+			return // Pings are about direct paths.
+		}
+		p.conn.sendDirect(source, p.probes.Seal(probe.Pong(message))) // The same ID.
+		if p.awake(now) {
+			// The peer may be here without knowing it, if its NAT has picked a new port.
+			p.try(source, now)
+		} else {
+			p.last = source // The first candidate, once there is something to send.
+		}
+	case probe.Pong:
+		p.answered(message.ID, now)
+	case probe.Offer:
+		p.wake(now)
+		p.helpUntil = now.Add(deadAfter)
+		for _, address := range message.Addresses {
+			p.try(address, now)
+		}
+		if message.WantsReply {
+			p.offer(false)
+			// The peer knows everything now, so there is no hurry to tell it again.
+			if soon := now.Add(minOfferInterval); p.nextOffer.Before(soon) {
+				p.nextOffer = soon
+			}
+		}
+	}
+	p.step()
+}
+
+// relayConnected is the event that there is a relay now.
+func (p *peer) relayConnected() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.held != nil && p.conn.sendRelayed(p.key, p.held) {
+		p.held = nil
+	}
+	if now := time.Now(); p.inUse(now) && p.current == nil {
+		p.searchNow(now)
+		p.step()
+	}
+}
+
+// moved is the event that this node has a new external address.
+func (p *peer) moved() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.inUse(time.Now()) {
+		p.offer(p.current == nil)
+	}
+}
+
+// The rest expects mu to be held.
+
+func (p *peer) inUse(now time.Time) bool {
+	return !p.stopped && !p.lastUsed.IsZero() && now.Sub(p.lastUsed) < idleAfter
+}
+
+// awake reports whether to look after the paths to this peer.
+func (p *peer) awake(now time.Time) bool {
+	return p.inUse(now) || !p.stopped && now.Before(p.helpUntil)
+}
+
+// wake notes when the search for a path began. Call it before anything that keeps the peer
+// awake, whether that is something to send or a request for help.
+func (p *peer) wake(now time.Time) {
+	if !p.awake(now) {
+		p.since = now
+	}
+}
+
+// step does whatever is due.
+func (p *peer) step() {
+	now := time.Now()
+	if !p.awake(now) {
+		p.sleep()
+		return
+	}
+	next := now.Add(pingInterval)
+	for address, path := range p.paths {
+		if path.silent(now) >= deadAfter {
+			delete(p.paths, address)
+			continue
+		}
+		if !now.Before(path.nextPing) {
+			p.ping(path, now)
+		}
+		if path.nextPing.Before(next) {
+			next = path.nextPing
+		}
+	}
+	p.use(choose(p.current, p.paths), now)
+
+	// Only the side that has something to send keeps searching. If both did it for the sake
+	// of the other, neither would ever stop.
+	if p.current == nil && p.inUse(now) && !now.Before(p.nextOffer) {
+		p.offer(true)
+		p.nextOffer = now.Add(p.offerInterval)
+		p.offerInterval = min(2*p.offerInterval, maxOfferInterval)
+	}
+	p.timer.Reset(next.Sub(now))
+}
+
+// sleep forgets all paths. While nothing is sent, NATs forget them as well.
+func (p *peer) sleep() {
+	p.timer.Stop()
+	clear(p.paths)
+	p.current, p.held = nil, nil
+}
+
+// use changes the path that datagrams take.
+func (p *peer) use(next *path, now time.Time) {
+	previous := p.current
+	if next == previous {
+		return
+	}
+	p.current = next
+	if next == nil {
+		p.log.Info("direct path lost, using the relay", "address", previous.address)
+		p.since = now
+		p.searchNow(now)
+		notify(p.conn.lookAgain) // The reason may be that this node has moved.
+		return
+	}
+	p.last = next.address
+	if previous == nil {
+		p.search = now.Sub(p.since)
+		p.log.Info("direct path found", "address", next.address, "latency", next.latency, "after", p.search)
+	} else {
+		p.log.Info("direct path changed", "from", previous.address, "to", next.address, "latency", next.latency)
+	}
+	notify(p.conn.found)
+	if p.held != nil {
+		p.conn.sendDirect(next.address, p.held)
+		p.held = nil
+	}
+}
+
+// searchNow makes the next step begin a new search.
+func (p *peer) searchNow(now time.Time) {
+	p.nextOffer, p.offerInterval = now, minOfferInterval
+}
+
+// offer tells the peer where this node might be reachable.
+func (p *peer) offer(wantsReply bool) {
+	if p.probes != nil {
+		p.conn.sendRelayed(p.key, p.probes.Seal(probe.Offer{Addresses: p.conn.candidates(), WantsReply: wantsReply}))
+	}
+}
+
+// try makes an address a candidate, and has it pinged at once.
+func (p *peer) try(address netip.AddrPort, now time.Time) {
+	if known := p.paths[address]; known != nil {
+		if !known.proven {
+			known.nextPing = now
+		}
+		return
+	}
+	if p.probes == nil || !p.conn.usable(address) || len(p.paths) >= maxPaths {
+		return
+	}
+	p.paths[address] = &path{
+		address:    address,
+		lastAnswer: now,
+		nextPing:   now,
+		pings:      make(map[probe.ID]time.Time),
+	}
+}
+
+func (p *peer) ping(path *path, now time.Time) {
+	id := probe.NewID()
+	path.pings[id] = now
+	path.nextPing = now.Add(punchInterval)
+	if path.proven && path.silent(now) < doubtAfter {
+		path.nextPing = now.Add(pingInterval)
+	}
+	p.conn.sendDirect(path.address, p.probes.Seal(probe.Ping{ID: id}))
+}
+
+// answered notes that the peer has answered a ping. That it came from the address that was
+// pinged isn't required: what counts is that the ping got there.
+func (p *peer) answered(id probe.ID, now time.Time) {
+	for _, path := range p.paths {
+		sent, ok := path.pings[id]
+		if !ok {
+			continue
+		}
+		latency := now.Sub(sent)
+		if path.proven {
+			latency = time.Duration(latencyWeight*float64(path.latency) + (1-latencyWeight)*float64(latency))
+		}
+		path.proven, path.latency = true, latency
+		path.lastAnswer, path.nextPing = now, now.Add(pingInterval)
+		clear(path.pings) // Later answers would say nothing new.
+		return
+	}
+}
