@@ -21,6 +21,7 @@ type Network struct {
 	// gateway is the router's address, or invalid on the internet, where every address
 	// is reachable directly.
 	gateway netip.Addr
+	router  *Router // Nil on the internet.
 }
 
 // Host is a machine in a namespace of its own, attached to a network.
@@ -55,6 +56,15 @@ func (n *Network) Host(t *testing.T) *Host {
 		host.Run(t, "ip", "route", "add", "default", "via", n.gateway.String())
 	}
 	return host
+}
+
+// Routers returns the routers between the host and the internet, starting with the closest.
+func (h *Host) Routers() []*Router {
+	var routers []*Router
+	for r := h.network.router; r != nil; r = r.network.router {
+		routers = append(routers, r)
+	}
+	return routers
 }
 
 // AddIP gives the host another address in the same network.

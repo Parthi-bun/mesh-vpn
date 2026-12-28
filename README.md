@@ -1,7 +1,6 @@
 # mesh-vpn
 
-A VPN written in Go that connects computers directly with each other. It speaks the [WireGuard protocol](https://www.wireguard.com/protocol/). A server introduces them, but it doesn't have to be trusted: nodes check for themselves who belongs to the mesh. The goal is that this also works for devices behind NAT.
-
+A VPN written in Go that connects computers directly with each other, even if both are behind NATs. It speaks the [WireGuard protocol](https://www.wireguard.com/protocol/). A server introduces them, and relays their packets where no direct path exists. It doesn't have to be trusted: nodes check for themselves who belongs to the mesh, and the server can't read what it relays.
 
 ## Status
 
@@ -12,7 +11,21 @@ A VPN written in Go that connects computers directly with each other. It speaks 
 | WireGuard protocol, tested against the kernel's implementation and `wireguard-go` | Done |
 | NAT lab with seven kinds of internet access, and a probe that recognises them | Done |
 | Coordination server, signed membership and access rules | Done |
-| NAT traversal and relay | Planned |
+| NAT traversal and relay | Done |
+
+## Which nodes can connect directly?
+
+| | Public | Full cone | Address-restricted | Port-restricted | Carrier-grade | Symmetric | UDP blocked |
+|---|---|---|---|---|---|---|---|
+| **Public** | direct | direct | direct | direct | direct | direct | relay |
+| **Full cone** | | direct | direct | direct | direct | direct | relay |
+| **Address-restricted** | | | direct | direct | direct | direct | relay |
+| **Port-restricted** | | | | direct | direct | relay | relay |
+| **Carrier-grade** | | | | | direct | relay | relay |
+| **Symmetric** | | | | | | relay | relay |
+| **UDP blocked** | | | | | | | relay |
+
+Everything else goes through the relay. CI builds these networks with real packets and `nftables`, connects every pair many times, and fails if this table is wrong. With 40 ms for a round trip between two nodes, a direct path is typically in use after 0.1 to 0.2 seconds, and no packet gets lost on the way there. [docs/nat-matrix.md](docs/nat-matrix.md) has the measurements, and the prediction from before the code existed.
 
 ## Development
 
@@ -44,19 +57,25 @@ The lab tests run `meshd` against the Linux kernel's WireGuard and `wireguard-go
 lab/vm.sh run go test -tags lab -count=1 -v ./lab
 ```
 
-Keep `-count=1`: the tests build `meshd` themselves, so Go doesn't notice when it changes and would repeat an old result. Add `-short` to skip the test that waits for a rekey, which takes two and a half minutes. To run a transfer for much longer:
+Keep `-count=1`: the tests build `meshd` themselves, so Go doesn't notice when it changes and would repeat an old result. Add `-short` to skip the slow ones: one waits for a rekey, which takes two and a half minutes. To run a transfer for much longer:
 
 ```bash
 lab/vm.sh run env MESHVPN_SOAK=24h go test -tags lab -count=1 -v -run TestSoak -timeout 25h ./lab
 ```
 
-They also build a whole mesh with the commands described below, and change its policy while connections are in use. To run only these tests:
+They also build a whole mesh with the commands described below. While connections are in use, they change its policy, block the direct path, and restart the server or a home router. To run only these tests:
 
 ```bash
-lab/vm.sh run go test -tags lab -count=1 -v -run 'Members|Neighbour|PolicyChange' ./lab
+lab/vm.sh run go test -tags lab -count=1 -v -run 'Member|Neighbour|PolicyChange|SameCarrier|LostDirectPath|Restart' ./lab
 ```
 
-The lab also simulates the ways in which a node can be connected to the internet: with a public address, behind five kinds of NAT, or on a network that blocks UDP. [lab/README.md](lab/README.md) shows how that works, and [docs/nat-matrix.md](docs/nat-matrix.md) predicts which pairs will be able to connect directly. To run only these tests:
+This connects every pair in the table above 20 times, which takes a minute and a half:
+
+```bash
+lab/vm.sh run go test -tags lab -count=1 -v -run Matrix ./lab -rounds 20
+```
+
+The simulated NATs have tests of their own, and [lab/README.md](lab/README.md) shows how they work:
 
 ```bash
 lab/vm.sh run go test -tags lab -count=1 -v -run 'NAT|CarrierGrade|UDPBlocked|External|FirstPackets|Crossing|Mapping|SameNetwork|Impair' ./lab
@@ -78,8 +97,6 @@ go build -o bin/ ./cmd/...
 
 ### A mesh
 
-Until NAT traversal is done, nodes have to be able to reach each other's UDP ports, as on a local network or between public addresses.
-
 **1. Create the mesh** on your own computer, which can also be a Mac. This prints a public key. The private one stays in a file there, and controls the mesh.
 
 ```bash
@@ -88,16 +105,16 @@ bin/meshctl admin init
 
 The file that it creates contains the key and a record of all your decisions. Keep a copy, and renew it after every change.
 
-**2. Start the server** on a machine that all nodes can reach. It logs an address that starts with `mesh://`.
+**2. Start the server** on a machine that all nodes can reach, both with TCP and UDP. Port 443 gets through the most firewalls. The server logs an address that starts with `mesh://`.
 
 ```bash
-bin/mesh-control -admin PUBLIC_KEY -host control.example.com:8443 -data ./control
+sudo bin/mesh-control -admin PUBLIC_KEY -host control.example.com:443 -data ./control
 ```
 
 **3. Tell your computer** about the server:
 
 ```bash
-bin/meshctl admin connect mesh://control.example.com:8443/...
+bin/meshctl admin connect mesh://control.example.com:443/...
 ```
 
 **4. Invite a node.** This prints a join key, which works once and for a day:
@@ -129,7 +146,7 @@ It asks for the join key. Later, the same command starts the VPN again.
 bin/meshctl admin policy policy.json
 ```
 
-Now `sudo bin/meshctl status` lists the other nodes, `sudo bin/meshctl ping web` checks the connection to one, and `sudo bin/meshctl down` stops the VPN. The next `up` needs no key. If a laptop is stolen, `bin/meshctl admin revoke laptop` cuts it off.
+Now `sudo bin/meshctl status` lists the other nodes and whether packets to them take a direct path or the relay. `sudo bin/meshctl ping web` checks the connection to one, and `sudo bin/meshctl down` stops the VPN. The next `up` needs no key. If a laptop is stolen, `bin/meshctl admin revoke laptop` cuts it off.
 
 [Decision record 8](docs/decisions/0008-untrusted-server.md) explains what a compromised server can and can't do.
 
@@ -173,6 +190,7 @@ It reports how the NAT assigns ports, whose packets it accepts, and which privat
 ### Limits
 
 - The mesh is IPv4 only. The tunnels between nodes can use IPv6.
+- There is one relay, in the coordination server. Far away from it, relayed connections are slow.
 - Nodes don't start by themselves after a reboot. Run `meshctl up`, or have a service manager run `meshd -state /var/lib/meshvpn`.
 - In the configuration of a single tunnel, endpoints must be IP addresses, not host names. There is no equivalent of `wg-quick`: you assign addresses and routes yourself. Routing all traffic through the tunnel (`0.0.0.0/0`) needs a separate route to the peer's endpoint, or the encrypted packets would enter the tunnel again.
 - The congestion bits (ECN) of packets inside the tunnel aren't copied to the outside.
@@ -186,6 +204,8 @@ It reports how the NAT assigns ports, whose packets it accepts, and which privat
 | `cmd/meshctl` | The commands for users and the administrator |
 | `cmd/mesh-control`, `internal/coordinator` | The coordination server |
 | `internal/node` | Keeps a node in line with the mesh, and remembers it |
+| `internal/paths`, `internal/probe` | Find a direct path to each peer, and use the relay until then |
+| `internal/relay` | Passes on packets between nodes |
 | `internal/membership`, `internal/policy`, `internal/signed` | What the administrator decides and signs |
 | `internal/admin` | The administrator's key and record of decisions |
 | `internal/control` | How nodes and the administrator talk to the server |

@@ -19,10 +19,10 @@ provision:
     #!/bin/bash
     set -euo pipefail
     export DEBIAN_FRONTEND=noninteractive
-    if ! command -v tshark >/dev/null; then
+    if ! command -v tshark >/dev/null || ! command -v conntrack >/dev/null; then
       apt-get update -q
       apt-get install -qy --no-install-recommends \
-        build-essential ethtool git iperf3 iproute2 iputils-ping jq \
+        build-essential conntrack ethtool git iperf3 iproute2 iputils-ping jq \
         nftables python3 tcpdump tshark wireguard-tools
     fi
 

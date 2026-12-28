@@ -48,11 +48,17 @@ func (n *Network) Join(t *testing.T, access Access) *Host {
 	return n.Router(t, nat).LAN.Host(t)
 }
 
+// CarrierNAT is a provider's NAT. The addresses between it and the home routers are reserved
+// for this purpose by RFC 6598.
+var CarrierNAT = NAT{
+	Mapping:   EndpointIndependent,
+	Filtering: AddressAndPortDependent,
+	LAN:       netip.MustParsePrefix("100.64.0.0/24"),
+}
+
 // Carrier attaches a provider's NAT to the network. Its customers join the LAN, with a home
-// router each. The addresses in between are reserved for this purpose by RFC 6598.
+// router each.
 func (n *Network) Carrier(t *testing.T) *Router {
 	t.Helper()
-	nat := nats[PortRestricted]
-	nat.LAN = netip.MustParsePrefix("100.64.0.0/24")
-	return n.Router(t, nat)
+	return n.Router(t, CarrierNAT)
 }

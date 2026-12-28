@@ -41,6 +41,9 @@ type NAT struct {
 	// OnlyHTTPS blocks everything except TCP connections to port 443, which leaves
 	// nothing for the two behaviours above to apply to.
 	OnlyHTTPS bool
+	// Hairpin lets hosts behind the router reach each other through its external address.
+	// Those packets aren't filtered.
+	Hairpin bool
 	// Timeout is how long an unused UDP mapping lasts. The default is 30 seconds, which
 	// is shorter than RFC 4787 allows but common in practice.
 	Timeout time.Duration
@@ -52,6 +55,7 @@ type NAT struct {
 type Router struct {
 	*Host // Its place in the outer network.
 	LAN   *Network
+	nat   NAT
 }
 
 //go:embed nat.nft
@@ -72,8 +76,9 @@ func (n *Network) Router(t *testing.T, nat NAT) *Router {
 	seconds := int(timeout.Seconds())
 	prefix := cmp.Or(nat.LAN, netip.MustParsePrefix("192.168.1.0/24"))
 
-	router := &Router{Host: n.Host(t)}
+	router := &Router{Host: n.Host(t), nat: nat}
 	router.LAN = newNetwork(t, router.Namespace, prefix)
+	router.LAN.router = router
 	router.LAN.gateway = router.LAN.next(t)
 	router.Addr(t, lan, netip.PrefixFrom(router.LAN.gateway, prefix.Bits()).String())
 
@@ -83,6 +88,8 @@ func (n *Network) Router(t *testing.T, nat NAT) *Router {
 		"Timeout":       seconds,
 		"OnlyHTTPS":     nat.OnlyHTTPS,
 		"OnePort":       nat.Mapping == EndpointIndependent,
+		"LAN":           prefix,
+		"Hairpin":       nat.Hairpin,
 		"AcceptAnyone":  nat.Filtering == EndpointIndependent,
 		"AcceptAddress": nat.Filtering == AddressDependent,
 	}); err != nil {
@@ -97,10 +104,44 @@ func (n *Network) Router(t *testing.T, nat NAT) *Router {
 	// and another for the rest. These settings exist once the rules above are loaded.
 	for _, setting := range []string{
 		"net.ipv4.ip_forward=1",
+		"net.ipv4.conf.lan.send_redirects=0", // A hairpin is not a detour.
 		fmt.Sprintf("net.netfilter.nf_conntrack_udp_timeout=%d", seconds),
 		fmt.Sprintf("net.netfilter.nf_conntrack_udp_timeout_stream=%d", seconds),
 	} {
 		router.Run(t, "sysctl", "-qw", setting)
 	}
 	return router
+}
+
+// Restart makes the router forget everything about current connections, as if somebody had
+// pulled the plug.
+func (r *Router) Restart(t *testing.T) {
+	t.Helper()
+	// Nothing may get through in the meantime, or it would bring back an old mapping.
+	r.Run(t, "nft", "add table ip off; add chain ip off packets { type filter hook prerouting priority raw; policy drop; }")
+	forget := "flush map ip nat ports; flush map ip nat hosts; flush set ip nat contacted;"
+	if r.nat.Mapping == EndpointIndependent {
+		forget += "flush set ip nat choosing"
+	}
+	r.Run(t, "nft", forget)
+	r.Run(t, "conntrack", "--flush")
+	r.Run(t, "nft", "delete table ip off")
+}
+
+// BlockUDP makes the router drop all forwarded UDP packets without telling anybody, except
+// those to or from port 443. The returned function ends that.
+func (r *Router) BlockUDP(t *testing.T) (unblock func()) {
+	t.Helper()
+	r.Run(t, "nft", "add table ip block; add chain ip block packets { type filter hook forward priority 10; }; "+
+		"add rule ip block packets udp sport != 443 udp dport != 443 drop")
+	return func() {
+		t.Helper()
+		r.Run(t, "nft", "delete table ip block")
+	}
+}
+
+// Mappings lists which ports the router has given to whom, and for how much longer.
+func (r *Router) Mappings(t *testing.T) string {
+	t.Helper()
+	return r.Run(t, "nft", "list", "map", "ip", "nat", "ports") + r.Run(t, "nft", "list", "set", "ip", "nat", "contacted")
 }

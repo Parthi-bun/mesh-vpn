@@ -12,3 +12,4 @@ Each file covers one choice that shapes the code: what was chosen, what else was
 8. [A coordination server that nodes don't trust](0008-untrusted-server.md)
 9. [JSON over one long request](0009-coordination-protocol.md)
 10. [A packet filter that checks every packet](0010-packet-filter.md)
+11. [Relay first, then a direct path](0011-relay-first.md)

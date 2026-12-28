@@ -1,0 +1,42 @@
+# 11. Relay first, then a direct path
+
+**Decision:** The first packet to a peer always goes through a relay, which works from any network that allows HTTPS. Meanwhile, both nodes look for a direct path. Once a ping over it has been answered, packets take it. If it goes silent, they return to the relay.
+
+This happens in a layer of its own, `internal/paths`, below the WireGuard code. To the tunnel it looks like a UDP socket, and each peer has one fixed address there that never changes. The tunnel doesn't know that relays or NATs exist.
+
+**How a direct path is found**
+
+1. Each node learns its external address with a STUN request, sent from the same socket as the tunnel's packets. It adds the addresses of its network interfaces.
+2. It sends this list to the peer through the relay, and gets the peer's list back.
+3. Both ping all addresses of the other, five times per second for five seconds. The first pings open the NATs on their own side, and later ones get through.
+4. If a ping arrives from an address that isn't on the list, that one is tried as well. This is how a symmetric NAT is reached, whose port nobody can know in advance.
+
+**Considered**
+
+- *Direct first, and the relay if that fails.* Without the relay, every connection would begin with a wait, and those that can't be direct would wait the longest.
+- *ICE* ([RFC 8445](https://www.rfc-editor.org/rfc/rfc8445)), the standard for this. It solves a more general problem, with roles, priorities and a negotiation that ends. Here, the search never ends: laptops move, and the relay is always there in between.
+- *Addresses from the coordination server.* It sees where nodes connect from, and phase 4 published that. But then a compromised server could send packets anywhere, and so stop tunnels. Now the lists are encrypted and authenticated with keys that only the two nodes can derive, and the server just carries them.
+- *A relay for UDP,* as in TURN. It would be faster when packets get lost, but it doesn't help on networks that block UDP, which need the relay most.
+- *A separate relay server.* The coordination server already has a pinned key, a token for every node and a connection to it. A mesh that outgrows one server would need relays in several places, and nodes that agree on one.
+
+**When to switch**
+
+| Rule | Reason |
+|---|---|
+| A path counts only after the peer has answered a ping from there | A list may be out of date or wrong, and a peer must not be able to direct traffic at others |
+| A new path has to be faster by a quarter, and by at least 2 ms | Otherwise two similar paths would take turns, and packets would arrive out of order |
+| After 2.5 seconds of silence, packets take both ways | Losing a few pings is normal, and WireGuard ignores the copy |
+| After 5 seconds, the path is given up | The search starts over, because the cause may be a new address |
+| Without a direct path, the search is repeated after 5 seconds, then less and less often, up to once per minute | Some pairs can never connect directly |
+| After 2 minutes without anything to send, everything stops | A laptop's radio should be able to sleep |
+
+**Consequences**
+
+- An SSH session survives when its direct path dies, when a home router restarts, and when the server restarts. In the lab, it pauses for about 3 seconds, and for up to 7 when the router restarts. Part of that is TCP, which waits longer after each attempt.
+- The relay's operator sees who talks to whom, when and how much, but not what. It could always refuse to serve. A direct path no longer depends on it, once found.
+- Pairs that depend on the relay send WireGuard over TCP. If packets get lost between a node and the relay, everything behind them waits, and TCP inside the tunnel notices.
+- When the relay can't keep up with a node, it drops packets instead of storing them, as any router would. Otherwise the delay would grow without limit.
+- Pings use different keys from the tunnel's packets, although both come from the same long-term key. They have no forward secrecy: someone who steals that key can read recorded pings and lists of addresses.
+- A member that has turned hostile can suggest any addresses, and others then ping them: up to 32 at a time, five times per second each. Addresses that no peer can have, such as those of the computer itself or inside the mesh, are ignored.
+- Pings are small, so a path that is too narrow for full packets still looks fine. The tunnel's MTU of 1420 fits all common ones.
+- There is no port guessing against symmetric NATs, and no request to the router to open a port (UPnP, NAT-PMP). [Which nodes can connect directly?](../nat-matrix.md) explains what that costs.

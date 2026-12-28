@@ -3,6 +3,7 @@
 package lab
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	meshnode "meshvpn/internal/node"
 	"meshvpn/lab/netlab"
 )
 
@@ -49,7 +51,7 @@ func (h *headquarters) admin(t *testing.T, command string, args ...string) strin
 
 func (h *headquarters) startServer(t *testing.T) {
 	t.Helper()
-	h.server = h.Start(t, meshControl, "-admin", h.publicKey, "-host", h.IP.String()+":8443", "-data", filepath.Join(h.dir, "server"))
+	h.server = h.Start(t, meshControl, "-admin", h.publicKey, "-host", h.IP.String()+":443", "-data", filepath.Join(h.dir, "server"))
 	netlab.Eventually(t, 5*time.Second, func() error {
 		h.server.CheckRunning(t)
 		if !meshURL.MatchString(h.server.Log(t)) {
@@ -76,15 +78,24 @@ type member struct {
 	ip    netip.Addr // In the mesh.
 }
 
-// join adds a computer to the mesh, with a single command on that computer.
+// join adds a computer with a public address to the mesh.
 func (h *headquarters) join(t *testing.T, name string, options ...string) *member {
 	t.Helper()
-	m := &member{Host: h.internet.Host(t), name: name, state: t.TempDir()}
+	return h.joinFrom(t, h.internet.Host(t), name, options...)
+}
+
+// joinFrom adds a computer to the mesh, with a single command on that computer.
+func (h *headquarters) joinFrom(t *testing.T, computer *netlab.Host, name string, options ...string) *member {
+	t.Helper()
+	m := &member{Host: computer, name: name, state: t.TempDir()}
 	key := meshURL.FindString(h.admin(t, "invite", append(options, name)...))
 	t.Cleanup(func() {
 		if t.Failed() {
 			log, err := os.ReadFile(filepath.Join(m.state, "meshd.log"))
 			t.Logf("log of %s (%v):\n%s", name, err, log)
+			for i, router := range m.Routers() {
+				t.Logf("router %d of %s:\n%s", i+1, name, router.Mappings(t))
+			}
 		}
 		m.Try(m.command("down")...) // It may be down already.
 	})
@@ -105,6 +116,38 @@ func (m *member) command(name string, args ...string) []string {
 func (m *member) ctl(t *testing.T, name string, args ...string) string {
 	t.Helper()
 	return m.Run(t, m.command(name, args...)...)
+}
+
+func (m *member) status(t *testing.T) meshnode.Status {
+	t.Helper()
+	var status meshnode.Status
+	if err := json.Unmarshal([]byte(m.ctl(t, "status", "-json")), &status); err != nil {
+		t.Fatal(err)
+	}
+	return status
+}
+
+// peer returns what a member knows about its connection to another.
+func (m *member) peer(t *testing.T, other *member) meshnode.Peer {
+	t.Helper()
+	for _, peer := range m.status(t).Peers {
+		if peer.Name == other.name {
+			return peer
+		}
+	}
+	t.Fatalf("%s doesn't know %s", m.name, other.name)
+	return meshnode.Peer{}
+}
+
+// mustConnectDirectly waits until two members send each other packets directly.
+func (m *member) mustConnectDirectly(t *testing.T, other *member, timeout time.Duration) {
+	t.Helper()
+	netlab.Eventually(t, timeout, func() error {
+		if !m.peer(t, other).Direct.IsValid() || !other.peer(t, m).Direct.IsValid() {
+			return fmt.Errorf("%s and %s still use the relay", m.name, other.name)
+		}
+		return nil
+	})
 }
 
 // mustPing requires an answer from another member, soon.

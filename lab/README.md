@@ -34,4 +34,19 @@ A mistake here would invalidate every result that is measured with them later, s
 | `TestNATProbe/*/natprobe` | Runs this project's own probe, which talks to a STUN server |
 | `TestNATProbe/*/pion` | Runs the checker of the [Pion](https://github.com/pion/stun) project, which shares no code with the other two |
 
-Others cover what a single measurement can't show: each router of a carrier-grade NAT on its own, mappings that expire, hosts that compete for the same ports, first packets that leave at the same moment, and packets that cross in the router, as they do in hole punching.
+Other tests cover what a single measurement can't show: each router of a carrier-grade NAT on its own, mappings that expire, hosts that compete for the same ports, first packets that leave at the same moment, and packets that cross in the router, as they do in hole punching.
+
+## How the mesh is tested in them
+
+These tests use the same commands as people do, starting with `meshctl admin init`:
+
+| Test | Situation |
+|---|---|
+| `TestMatrix` | Two members for each of the seven kinds of access. All 28 pairs of kinds start to talk at the same moment. No packet may get lost, and the paths that they find have to match the table in the README. |
+| `TestMembersAtHome` | Two members behind one router. They have to use their private addresses. |
+| `TestSameCarrier` | Two members with one provider, but each with a router of their own. They connect directly if the provider's NAT supports hairpinning, and use the relay if it doesn't. |
+| `TestLostDirectPath` | A router silently drops the packets of the direct path during a TCP connection, and later lets them through again. |
+| `TestRouterRestart` | A home router forgets all its mappings during a TCP connection. |
+| `TestRelayRestart` | The server restarts during a TCP connection that depends on the relay. |
+
+`TestMatrix` runs once by default. After `./lab`, `-rounds 20` repeats it, always with new networks, and `-report FILE` writes down the measurements.

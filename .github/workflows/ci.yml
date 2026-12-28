@@ -51,6 +51,8 @@ jobs:
             args: -short
           - name: rekey under loss
             args: -run ^TestRekeyUnderLoss$
+          - name: NAT matrix
+            args: -run ^TestMatrix$ -rounds 20 -report "$GITHUB_STEP_SUMMARY"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -61,10 +63,10 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends \
-            iperf3 nftables tcpdump tshark wireguard-tools
+            conntrack iperf3 nftables tcpdump tshark wireguard-tools
           sudo modprobe wireguard
           sudo modprobe br_netfilter # Docker loads it too, and it changes how bridges behave.
       - name: Stock WireGuard between two namespaces
         run: sudo lab/stock.sh
       - name: Lab tests
-        run: sudo env "PATH=$PATH" go test -tags lab -count=1 -v -timeout 10m ${{ matrix.args }} ./lab
+        run: sudo env "PATH=$PATH" go test -tags lab -count=1 -v -timeout 10m ./lab ${{ matrix.args }}

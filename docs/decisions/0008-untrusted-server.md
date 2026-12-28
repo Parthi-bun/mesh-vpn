@@ -25,7 +25,7 @@ The server never sees the join key, so it can't use an invite itself.
 | Hide new members from others, or refuse to serve | Remove a member that a node knows |
 | Withhold a new policy, so that a stolen laptop keeps its access for longer | Change the policy, or bring back an older one |
 | See names, addresses, tags, rules, and when and from where nodes are online | See or change what is inside the tunnels |
-| Stop tunnels, by sending nodes wrong endpoints again and again | Put a node of its own behind that endpoint, because the handshake would fail |
+| Stop relaying, or see who talks to whom through the relay | Stop a direct connection, or send it elsewhere, because nodes [tell each other](0011-relay-first.md) where they are |
 | Accept a join key that has expired | Use an invite whose join key it doesn't have |
 
 The most serious one is withholding a policy. Nodes could insist on a fresh signature every few hours, but then the administrator's key would have to be online all the time.

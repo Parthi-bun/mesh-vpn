@@ -1,6 +1,6 @@
 # Which nodes can connect directly?
 
-This is a prediction, written before the project has any code to get through a NAT. Later, the lab will try every pair for real, and the results will be published next to it. A difference means that the code, this reasoning or one of the assumptions below is wrong.
+The prediction below was written before the project had any code to get through a NAT. Since then, the lab has tried every pair for real, and the [results](#results) match it in all 28 cases. CI repeats the measurement for every change. If the results ever differ, then the code, this reasoning or one of the assumptions below is wrong.
 
 ## The seven kinds of access
 
@@ -57,9 +57,51 @@ After the first packet arrives, its sender's real address is known, and the answ
 
 Of 28 pairs, 18 connect directly and 10 use the relay.
 
+## Results
+
+Each pair of kinds was connected 20 times, always with new nodes and routers. Every attempt had the predicted outcome, and the nodes sent each other 35 pings while they were searching, none of which got lost.
+
+A packet takes 10 ms between any computer and the internet, so a round trip takes 40 ms on a direct path and 80 ms through the relay. "First answer" is the time until the first ping was answered, including the handshake of the tunnel. "Direct path" is the time from the beginning of the search until packets took it. Both include the work of 15 programs that ran on the same virtual machine for each attempt, with Go's race detector turned on.
+
+| Pair | Direct | First answer: median | 95% | Direct path: median | 95% |
+|---|---|---|---|---|---|
+| Public, Public | 20 of 20 | 198 ms | 238 ms | 124 ms | 146 ms |
+| Public, Full cone | 20 of 20 | 191 ms | 261 ms | 125 ms | 136 ms |
+| Public, Address-restricted | 20 of 20 | 203 ms | 249 ms | 124 ms | 155 ms |
+| Public, Port-restricted | 20 of 20 | 195 ms | 248 ms | 125 ms | 138 ms |
+| Public, Carrier-grade | 20 of 20 | 205 ms | 271 ms | 123 ms | 136 ms |
+| Public, Symmetric | 20 of 20 | 207 ms | 312 ms | 126 ms | 141 ms |
+| Public, UDP blocked | 0 of 20 | 240 ms | 332 ms | – | – |
+| Full cone, Full cone | 20 of 20 | 176 ms | 227 ms | 105 ms | 130 ms |
+| Full cone, Address-restricted | 20 of 20 | 175 ms | 233 ms | 107 ms | 113 ms |
+| Full cone, Port-restricted | 20 of 20 | 184 ms | 242 ms | 104 ms | 112 ms |
+| Full cone, Carrier-grade | 20 of 20 | 194 ms | 264 ms | 106 ms | 117 ms |
+| Full cone, Symmetric | 20 of 20 | 201 ms | 250 ms | 104 ms | 121 ms |
+| Full cone, UDP blocked | 0 of 20 | 253 ms | 355 ms | – | – |
+| Address-restricted, Address-restricted | 20 of 20 | 184 ms | 255 ms | 125 ms | 155 ms |
+| Address-restricted, Port-restricted | 20 of 20 | 198 ms | 243 ms | 125 ms | 144 ms |
+| Address-restricted, Carrier-grade | 20 of 20 | 211 ms | 282 ms | 127 ms | 142 ms |
+| Address-restricted, Symmetric | 20 of 20 | 230 ms | 332 ms | 209 ms | 304 ms |
+| Address-restricted, UDP blocked | 0 of 20 | 218 ms | 289 ms | – | – |
+| Port-restricted, Port-restricted | 20 of 20 | 194 ms | 256 ms | 125 ms | 156 ms |
+| Port-restricted, Carrier-grade | 20 of 20 | 208 ms | 272 ms | 126 ms | 142 ms |
+| Port-restricted, Symmetric | 0 of 20 | 227 ms | 303 ms | – | – |
+| Port-restricted, UDP blocked | 0 of 20 | 223 ms | 310 ms | – | – |
+| Carrier-grade, Carrier-grade | 20 of 20 | 197 ms | 277 ms | 126 ms | 140 ms |
+| Carrier-grade, Symmetric | 0 of 20 | 238 ms | 337 ms | – | – |
+| Carrier-grade, UDP blocked | 0 of 20 | 215 ms | 325 ms | – | – |
+| Symmetric, Symmetric | 0 of 20 | 208 ms | 318 ms | – | – |
+| Symmetric, UDP blocked | 0 of 20 | 214 ms | 322 ms | – | – |
+| UDP blocked, UDP blocked | 0 of 20 | 196 ms | 306 ms | – | – |
+
+- The first answer takes at least two round trips through the relay, 160 ms: one for the handshake and one for the ping.
+- Most direct paths take 120 ms: one round trip through the relay, in which both sides learn the other's addresses, and a direct one, in which the ping is answered.
+- If the side that starts is behind a full cone, it takes 100 ms. The other side's first ping gets in, and arrives before its list does. With a public address it would be the same, but this lab delays the search for a neighbour's hardware address (ARP) as well. With that address known in advance, it took 100 ms too.
+- Address-restricted with symmetric takes longer. The symmetric side's port is unknown, so only its own pings can get through, and the first one arrives before the other side has opened its filter. It takes another one.
+
 ## What this leaves out
 
 - Port-restricted with symmetric can succeed if one side opens hundreds of sockets and the other tries hundreds of ports, relying on the birthday paradox. That looks like a port scan to a firewall and takes seconds, so the relay is the better answer.
 - Some routers offer to open a port on request (UPnP, NAT-PMP, PCP). A node with that is as good as full cone, unless there is a second NAT behind the router, as with carrier-grade.
-- Two nodes behind one NAT can use their private addresses. Behind one carrier-grade NAT they can't, because each has a home router of its own. They depend on whether the provider's NAT sends packets for its own public address back inside, which is called hairpinning. The lab's NATs don't do that yet.
+- Two nodes behind one NAT can use their private addresses. Behind one carrier-grade NAT they can't, because each has a home router of its own. They depend on whether the provider's NAT sends packets for its own public address back inside, which is called hairpinning. Tests cover all three cases: with a shared router and with hairpinning, the nodes connect directly, and without it, they use the relay.
 - Nothing here says how common each kind is. That needs real networks.

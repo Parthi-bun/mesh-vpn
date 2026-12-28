@@ -45,6 +45,12 @@ table ip nat {
 	# same for the rest of the flow.
 	chain translate {
 		type nat hook postrouting priority srcnat
+{{- if .Hairpin}}
+		# Between two hosts behind this router, both have to see the external address. If the
+		# sender has no external port yet, the packet leaves with its internal address, and
+		# the receiver won't know what to do with it.
+		oifname "lan" ct status dnat ct original ip daddr {{.External}} meta l4proto udp snat to {{.External}} : ip saddr . udp sport map @ports
+{{- end}}
 {{- if .OnePort}}
 		oifname "wan" meta l4proto udp snat to {{.External}} : ip saddr . udp sport map @ports
 
@@ -63,6 +69,11 @@ table ip nat {
 	chain remember {
 		type filter hook postrouting priority srcnat + 10
 		meta l4proto != udp accept
+{{- if .Hairpin}}
+		# Neither end of such a flow is outside. What the hosts send to others keeps their
+		# ports from expiring.
+		oifname "lan" ct original ip daddr {{.External}} ct original ip saddr {{.LAN}} accept
+{{- end}}
 
 		# The kernel has just picked a port (mark 1), but it only made sure that no other
 		# flow has the same port and the same destination. Insist on a port of its own.
@@ -88,6 +99,9 @@ table ip nat {
 	# and port that a packet went to. This admits others.
 	chain admit {
 		type nat hook prerouting priority dstnat
+{{- if .Hairpin}}
+		iifname "lan" ip daddr {{.External}} meta l4proto udp dnat to udp dport map @hosts
+{{- end}}
 {{- if .AcceptAnyone}}
 		iifname "wan" meta l4proto udp dnat to udp dport map @hosts
 {{- else if .AcceptAddress}}
@@ -109,11 +123,12 @@ table ip nat {
 		iifname "wan" ct status dnat accept
 	}
 
-	# Drop what is left. If the router answered these packets itself, the kernel would
+	# Drop what is left, including what hosts inside send to the external address. If the router answered these packets itself, the kernel would
 	# track them as flows of its own. A host inside that contacts the same remote endpoint
 	# shortly after would then get another external port, or none at all.
 	chain input {
 		type filter hook input priority filter
 		iifname "wan" drop
+		ip daddr {{.External}} drop
 	}
 }
