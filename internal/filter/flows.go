@@ -11,7 +11,8 @@ import (
 type flow struct {
 	protocol policy.Protocol
 	// The ports, if the protocol has any. For a ping, local is its identifier. Otherwise
-	// they are zero, so everything with that protocol is a single flow.
+	// they are zero, so everything with that protocol is a single flow. For the fragments of
+	// a packet, local is what they have in common.
 	local, remote uint16
 }
 
@@ -65,7 +66,11 @@ func (f *flows) expire() {
 	}
 }
 
-func (f *flows) forgetOldest() {
-	oldest := f.recent.Remove(f.recent.Back()).(*record)
-	delete(f.entries, oldest.flow)
+func (f *flows) forgetOldest() { f.forget(f.recent.Back().Value.(*record).flow) }
+
+func (f *flows) forget(flow flow) {
+	if element, ok := f.entries[flow]; ok {
+		f.recent.Remove(element)
+		delete(f.entries, flow)
+	}
 }

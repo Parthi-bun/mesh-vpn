@@ -60,12 +60,12 @@ type Conn interface {
 	Close() error
 }
 
-// Filter decides which packets from peers may reach the operating system. Its methods
-// are called from different goroutines.
+// Filter decides which packets may pass between the operating system and the peers. Its
+// methods are called from different goroutines, and must not keep the packet.
 type Filter interface {
-	// Outgoing is told about every packet for a peer, so that answers to it can be
-	// let in. It must not keep the packet.
-	Outgoing(peer noise.PublicKey, packet []byte)
+	// Outgoing reports whether to send a packet to a peer. It sees all of them, so that
+	// answers can be let in.
+	Outgoing(peer noise.PublicKey, packet []byte) bool
 	// Incoming reports whether to accept a packet from a peer. The packet is valid,
 	// and its source address belongs to the peer.
 	Incoming(peer noise.PublicKey, packet []byte) bool
@@ -304,8 +304,9 @@ func (d *Device) encryptOutgoing() error {
 			d.log.Debug("dropped outgoing packet", "reason", "no peer has this address", "destination", header.Destination)
 			continue
 		}
-		if d.filter != nil {
-			d.filter.Outgoing(p.publicKey, buffer[:n])
+		if d.filter != nil && !d.filter.Outgoing(p.publicKey, buffer[:n]) {
+			p.log.Debug("dropped outgoing packet", "reason", "refused by filter", "destination", header.Destination)
+			continue
 		}
 		p.sendPacket(buffer[:n])
 	}

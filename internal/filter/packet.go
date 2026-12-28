@@ -20,14 +20,20 @@ const (
 	icmpHeaderSize = 8
 	portsSize      = 4
 
+	// The IPv4 field that describes a fragment.
+	moreFragments      = 0x2000
+	fragmentOffsetMask = 0x1fff
+
 	tcpSYN = 0x02
 	tcpACK = 0x10
 
-	icmpEchoReply    = 0
-	icmpUnreachable  = 3
-	icmpEchoRequest  = 8
-	icmpTimeExceeded = 11
-	icmpBadParameter = 12
+	icmpEchoReply        = 0
+	icmpUnreachable      = 3
+	icmpEchoRequest      = 8
+	icmpTimeExceeded     = 11
+	icmpBadParameter     = 12
+	icmpTimestampRequest = 13
+	icmpTimestampReply   = 14
 )
 
 // packet is what the filter needs to know about an IPv4 packet. Members of a mesh have no
@@ -35,6 +41,8 @@ const (
 type packet struct {
 	source, destination netip.Addr
 	protocol            policy.Protocol
+	id                  uint16 // The same for all fragments of a packet.
+	firstFragment       bool
 	// laterFragment is a piece of a larger packet, without the header of the protocol
 	// inside. Nothing below is set for it.
 	laterFragment               bool
@@ -59,9 +67,12 @@ func parse(data []byte) (packet, bool) {
 		source:      netip.AddrFrom4([4]byte(data[12:16])),
 		destination: netip.AddrFrom4([4]byte(data[16:20])),
 		protocol:    policy.Protocol(data[9]),
+		id:          binary.BigEndian.Uint16(data[4:]),
 		payload:     data[headerSize:],
 	}
-	if offset := int(binary.BigEndian.Uint16(data[6:])&0x1fff) * 8; offset > 0 {
+	fragment := binary.BigEndian.Uint16(data[6:])
+	p.firstFragment = fragment&fragmentOffsetMask == 0 && fragment&moreFragments != 0
+	if offset := int(fragment&fragmentOffsetMask) * 8; offset > 0 {
 		p.laterFragment = true
 		// One that overlaps the TCP header could replace flags that have been checked.
 		return p, p.protocol != policy.TCP || offset >= tcpHeaderSize
@@ -81,7 +92,7 @@ func parse(data []byte) (packet, bool) {
 			return packet{}, false
 		}
 		p.icmpType = p.payload[0]
-		if p.icmpType == icmpEchoRequest || p.icmpType == icmpEchoReply {
+		if p.starts() || p.canAnswer() {
 			p.icmpID = binary.BigEndian.Uint16(p.payload[4:])
 		}
 	}
@@ -104,6 +115,9 @@ func (p packet) receivedFlow() flow {
 	return flow{p.protocol, p.destinationPort, p.sourcePort}
 }
 
+// fragments stands for all fragments of the same packet.
+func (p packet) fragments() flow { return flow{protocol: p.protocol, local: p.id} }
+
 // showsStart reports whether the packet's protocol marks the start of a flow. For all
 // others, whoever sends first has started it.
 func (p packet) showsStart() bool { return p.protocol == policy.TCP || p.protocol == policy.ICMP }
@@ -114,7 +128,7 @@ func (p packet) starts() bool {
 	case policy.TCP:
 		return p.tcpFlags&(tcpSYN|tcpACK) == tcpSYN
 	case policy.ICMP:
-		return p.icmpType == icmpEchoRequest
+		return p.icmpType == icmpEchoRequest || p.icmpType == icmpTimestampRequest
 	}
 	return false
 }
@@ -122,7 +136,7 @@ func (p packet) starts() bool {
 // canAnswer reports whether the packet can belong to a flow that its receiver has started.
 func (p packet) canAnswer() bool {
 	if p.protocol == policy.ICMP {
-		return p.icmpType == icmpEchoReply
+		return p.icmpType == icmpEchoReply || p.icmpType == icmpTimestampReply
 	}
 	return !p.starts()
 }

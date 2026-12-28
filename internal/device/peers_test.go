@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -303,16 +304,18 @@ func TestStatus(t *testing.T) {
 	})
 }
 
-// wordFilter refuses packets that contain "bad", and records what is sent.
+// wordFilter refuses incoming packets that contain "bad" and outgoing ones that contain
+// "secret", and records what should be sent.
 type wordFilter struct {
 	mu  sync.Mutex
 	log []string
 }
 
-func (f *wordFilter) Outgoing(peer noise.PublicKey, packet []byte) {
+func (f *wordFilter) Outgoing(peer noise.PublicKey, packet []byte) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log = append(f.log, fmt.Sprintf("%s to %s", packet[20:], peer))
+	return !strings.Contains(string(packet), "secret")
 }
 
 func (f *wordFilter) Incoming(_ noise.PublicKey, packet []byte) bool {
@@ -329,10 +332,12 @@ func TestFilter(t *testing.T) {
 		bob.send(alice, "good")
 		bob.send(alice, "bad")
 		expect(t, alice, "good")
+		alice.send(bob, "secret")
 		alice.send(bob, "bad is fine this way")
 		expect(t, bob, "bad is fine this way")
-		if want := fmt.Sprintf("bad is fine this way to %s", bob.public); len(filter.log) != 1 || filter.log[0] != want {
-			t.Errorf("the filter was told %q, want %q", filter.log, want)
+		want := []string{fmt.Sprintf("secret to %s", bob.public), fmt.Sprintf("bad is fine this way to %s", bob.public)}
+		if !slices.Equal(filter.log, want) {
+			t.Errorf("the filter was asked about %q, want %q", filter.log, want)
 		}
 	})
 }

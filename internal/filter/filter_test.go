@@ -83,6 +83,13 @@ func (t tester) permit(permissions ...policy.Permission) {
 
 func (t tester) send(packet []byte) { t.filter.Outgoing(peerKey, packet) }
 
+func (t tester) expectSent(want bool, what string, packet []byte) {
+	t.Helper()
+	if got := t.filter.Outgoing(peerKey, packet); got != want {
+		t.Errorf("%s: sent %t, want %t", what, got, want)
+	}
+}
+
 func (t tester) expect(want bool, what string, packet []byte) {
 	t.Helper()
 	if got := t.filter.Incoming(peerKey, packet); got != want {
@@ -141,7 +148,54 @@ func TestAnswers(t *testing.T) {
 		t.expect(true, "ping reply", icmp(them, me, icmpEchoReply, 7, nil))
 		t.expect(false, "reply to another ping", icmp(them, me, icmpEchoReply, 8, nil))
 		t.expect(false, "ping with the same identifier", icmp(them, me, icmpEchoRequest, 7, nil))
+		t.send(icmp(me, them, icmpTimestampRequest, 9, nil))
+		t.expect(true, "answer to a question for the time", icmp(them, me, icmpTimestampReply, 9, nil))
+		t.expect(false, "question for the time", icmp(them, me, icmpTimestampRequest, 9, nil))
 	})
+}
+
+// TestReusedPorts has the peer open a connection between the same ports as an earlier one of
+// this node.
+func TestReusedPorts(t *testing.T) {
+	run(t, func(t tester) {
+		t.send(tcp(me, them, 22, 1000, syn))
+		t.expect(true, "answer to our connection", tcp(them, me, 1000, 22, synAck))
+		time.Sleep(10 * time.Minute)
+		t.expect(true, "their connection", tcp(them, me, 1000, 22, syn))
+		t.expectSent(true, "answer to their connection", tcp(me, them, 22, 1000, synAck))
+		t.permit()
+		t.expect(false, "their connection without permission", tcp(them, me, 1000, 22, ack))
+		t.expectSent(false, "answer without permission", tcp(me, them, 22, 1000, ack))
+
+		t.send(tcp(me, them, 22, 1000, syn))
+		t.expect(false, "attempt to take over our connection", tcp(them, me, 1000, 22, syn))
+		t.expect(true, "answer to our new connection", tcp(them, me, 1000, 22, synAck))
+	}, ssh)
+}
+
+// TestSendingAfterWithdrawal checks that a peer also stops getting what it has asked for before
+// its permission was withdrawn, while everything that this node has started carries on.
+func TestSendingAfterWithdrawal(t *testing.T) {
+	run(t, func(t tester) {
+		t.expect(true, "request", udp(them, me, 1000, 53))
+		t.expectSent(true, "stream", udp(me, them, 53, 1000))
+		t.expectSent(true, "SSH", tcp(me, them, 22, 1000, ack))
+		t.expectSent(true, "ping reply", icmp(me, them, icmpEchoReply, 1, nil))
+		t.permit()
+		t.expectSent(false, "stream without permission", udp(me, them, 53, 1000))
+		t.expectSent(false, "SSH without permission", tcp(me, them, 22, 1000, ack))
+		t.expectSent(false, "ping reply without permission", icmp(me, them, icmpEchoReply, 1, nil))
+
+		t.expectSent(true, "request to the peer", udp(me, them, 4000, 53))
+		t.expectSent(true, "connection to the peer", tcp(me, them, 4000, 443, syn))
+		t.expectSent(true, "data for the peer", tcp(me, them, 4000, 443, ack))
+		t.expectSent(true, "ping", icmp(me, them, icmpEchoRequest, 2, nil))
+		t.expectSent(true, "error", icmp(me, them, icmpUnreachable, 0, udp(them, me, 1000, 53)))
+		t.expectSent(true, "forwarded packet", tcp(netip.MustParseAddr("192.168.1.50"), them, 22, 1000, ack))
+		if t.filter.Outgoing(noise.PublicKey{2}, udp(me, them, 4000, 53)) {
+			t.Error("sent a packet to an unknown peer")
+		}
+	}, ssh, dns, ping)
 }
 
 // TestMutualPing has both sides use the same identifier.
@@ -316,13 +370,29 @@ func TestICMPErrors(t *testing.T) {
 }
 
 func TestFragments(t *testing.T) {
+	withID := func(id uint16, packet []byte) []byte {
+		binary.BigEndian.PutUint16(packet[4:], id)
+		return packet
+	}
 	run(t, func(t tester) {
-		t.expect(true, "permitted first fragment", fragment(udp(them, me, 1000, 53), 0))
-		t.expect(false, "forbidden first fragment", fragment(udp(them, me, 1000, 54), 0))
-		t.expect(true, "later fragment", fragment(udp(them, me, 0, 0), 1400))
-		t.expect(false, "fragment over the TCP header", fragment(tcp(them, me, 0, 0, syn), 8))
-		t.expect(true, "fragment after the UDP header", fragment(udp(them, me, 0, 0), 8))
+		later := func(id uint16) []byte { return withID(id, fragment(udp(them, me, 0, 0), 1400)) }
+		t.expect(false, "later fragment before the first", later(1))
+		t.expect(true, "permitted first fragment", withID(1, fragment(udp(them, me, 1000, 53), 0)))
+		t.expect(true, "later fragment", later(1))
+		t.expect(true, "fragment after the UDP header", withID(1, fragment(udp(them, me, 0, 0), 8)))
+		t.expect(false, "fragment of another protocol", withID(1, fragment(ip(them, me, sctp, nil), 1400)))
+		t.expect(false, "forbidden first fragment", withID(2, fragment(udp(them, me, 1000, 54), 0)))
+		t.expect(false, "the rest of it", later(2))
+		t.expect(true, "whole packet", withID(3, udp(them, me, 1000, 53)))
+		t.expect(false, "later fragment of a whole packet", later(3))
+		time.Sleep(fragmentTimeout + time.Second)
+		t.expect(false, "fragment that is far too late", later(1))
 	}, dns)
+	run(t, func(t tester) {
+		t.expect(true, "first fragment of a connection", fragment(tcp(them, me, 1000, 22, ack), 0))
+		t.expect(false, "fragment over the TCP header", fragment(tcp(them, me, 0, 0, syn), 8))
+		t.expect(true, "fragment after the TCP header", fragment(tcp(them, me, 0, 0, syn), 24))
+	}, ssh)
 }
 
 // FuzzIncoming looks for packets that crash the filter, or that get in without permission.
@@ -334,9 +404,7 @@ func FuzzIncoming(f *testing.F) {
 		filter := New(me)
 		filter.SetPeers(map[noise.PublicKey]Peer{peerKey: {Address: them}})
 		if filter.Incoming(peerKey, data) {
-			if packet, _ := parse(data); !packet.laterFragment {
-				t.Errorf("accepted % x", data)
-			}
+			t.Errorf("accepted % x", data)
 		}
 		filter.Outgoing(peerKey, data)
 	})

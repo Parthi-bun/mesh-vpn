@@ -1,9 +1,11 @@
-// Package filter enforces a mesh's access rules on the packets that arrive from peers.
+// Package filter enforces a mesh's access rules on the packets that a node exchanges with its
+// peers.
 //
-// A packet is accepted if a rule permits it, or if it belongs to a flow that this node
-// has started. Rules are checked for every packet, not just the first of a flow. So when
-// a permission is withdrawn, connections that depend on it stop at once, and all others
-// carry on.
+// A packet from a peer is accepted if a rule permits it, or if it belongs to a flow that this
+// node has started. Whatever this node sends is fine, except in a flow that the peer has started
+// and that no rule permits any more. Rules are checked for every packet, not just the first of a
+// flow. So when a permission is withdrawn, connections that depend on it stop at once, and all
+// others carry on.
 package filter
 
 import (
@@ -24,6 +26,9 @@ const (
 	// and an answer that is refused could leave one hanging.
 	tcpTimeout   = 24 * time.Hour
 	otherTimeout = 3 * time.Minute
+
+	// fragmentTimeout is how long after the first fragment of a packet the others may arrive.
+	fragmentTimeout = 5 * time.Second
 )
 
 // Filter decides about packets. It implements device.Filter.
@@ -54,10 +59,17 @@ type peer struct {
 	// answers mustn't look like the start of a new flow. TCP and ping aren't included:
 	// their packets show who has started.
 	theirs *flows
+	// fragmented are packets from the peer whose first fragment has been accepted.
+	fragmented *flows
 }
 
 func newPeer() *peer {
-	return &peer{ourTCP: newFlows(tcpTimeout), ourOthers: newFlows(otherTimeout), theirs: newFlows(otherTimeout)}
+	return &peer{
+		ourTCP:     newFlows(tcpTimeout),
+		ourOthers:  newFlows(otherTimeout),
+		theirs:     newFlows(otherTimeout),
+		fragmented: newFlows(fragmentTimeout),
+	}
 }
 
 // ours returns the flows with a certain protocol that this node has started.
@@ -88,18 +100,19 @@ func (f *Filter) SetPeers(peers map[noise.PublicKey]Peer) {
 	f.peers = updated
 }
 
-// Outgoing remembers the flow that a packet to a peer belongs to.
-func (f *Filter) Outgoing(key noise.PublicKey, data []byte) {
+// Outgoing reports whether to send a packet to a peer, and remembers the flow that it belongs to.
+func (f *Filter) Outgoing(key noise.PublicKey, data []byte) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	p := f.peers[key]
 	if p == nil {
-		return
+		return false
 	}
 	packet, ok := parse(data)
-	// A packet that this node only forwards mustn't open a way to the node itself.
-	if !ok || packet.laterFragment || packet.source != f.address {
-		return
+	// The rules are about this node, not about networks that it could forward for. Such a packet
+	// mustn't open a way to the node itself either.
+	if !ok || packet.laterFragment || packet.isError() || packet.source != f.address {
+		return true
 	}
 	flow := packet.sentFlow()
 	ours := p.ours(packet.protocol)
@@ -107,12 +120,16 @@ func (f *Filter) Outgoing(key noise.PublicKey, data []byte) {
 	case packet.showsStart():
 		if packet.starts() || ours.contains(flow) {
 			ours.use(flow)
+			return true
 		}
 	case p.theirs.contains(flow):
 		p.theirs.use(flow)
 	default:
 		ours.use(flow)
+		return true
 	}
+	// This is an answer to the peer.
+	return p.may(packet.protocol, packet.sourcePort)
 }
 
 // Incoming reports whether to accept a packet from a peer.
@@ -129,21 +146,36 @@ func (f *Filter) Incoming(key noise.PublicKey, data []byte) bool {
 		return false
 	}
 	if packet.laterFragment {
-		return true // Useless without the first fragment, which is checked.
+		return p.fragmented.contains(packet.fragments())
 	}
+	if !f.accepts(p, packet) {
+		return false
+	}
+	if packet.firstFragment {
+		p.fragmented.use(packet.fragments())
+	}
+	return true
+}
+
+// accepts makes the decision for a packet that isn't a later fragment of another.
+func (f *Filter) accepts(p *peer, packet packet) bool {
 	if packet.isError() {
 		return f.concernsKnownFlow(p, packet)
 	}
-
 	flow := packet.receivedFlow()
-	if ours := p.ours(packet.protocol); packet.canAnswer() && ours.contains(flow) {
+	ours := p.ours(packet.protocol)
+	if packet.canAnswer() && ours.contains(flow) {
 		ours.use(flow)
 		return true
 	}
 	if !p.may(packet.protocol, packet.destinationPort) {
 		return false
 	}
-	if !packet.showsStart() {
+	switch {
+	case packet.protocol == policy.TCP && packet.starts():
+		// An earlier connection of ours may have used the same ports. This one is theirs.
+		ours.forget(flow)
+	case !packet.showsStart():
 		// Forgetting another flow that is still in use would turn our next answer in it
 		// into the start of a new one, which needs no permission.
 		if !p.theirs.contains(flow) && p.theirs.full() {
