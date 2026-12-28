@@ -2,9 +2,11 @@ package noise
 
 import (
 	"crypto/ecdh"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"fmt"
 )
 
@@ -92,3 +94,27 @@ func NewIdentity(key PrivateKey) (*Identity, error) {
 
 // PublicKey returns the key that peers know this node by.
 func (id *Identity) PublicKey() PublicKey { return id.public }
+
+// PairSecrets derives two secrets that only this node and a peer can know, for messages
+// outside of the handshake: one for each direction. What the peer calls outgoing is incoming
+// here. Secrets for different purposes are unrelated to each other, and to those of the
+// handshake.
+//
+// They only depend on the two static keys, so they never change. Whoever steals one of the
+// private keys can also read messages from the past.
+func (id *Identity) PairSecrets(peer PublicKey, purpose string, size int) (outgoing, incoming []byte, err error) {
+	key, err := ecdh.X25519().NewPublicKey(peer[:])
+	if err != nil {
+		return nil, nil, err
+	}
+	shared, err := id.private.ECDH(key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("peer key: %w", err)
+	}
+	derive := func(from, to PublicKey) ([]byte, error) {
+		return hkdf.Key(newBLAKE2s, shared, nil, purpose+string(from[:])+string(to[:]), size)
+	}
+	outgoing, sendErr := derive(id.public, peer)
+	incoming, receiveErr := derive(peer, id.public)
+	return outgoing, incoming, errors.Join(sendErr, receiveErr)
+}

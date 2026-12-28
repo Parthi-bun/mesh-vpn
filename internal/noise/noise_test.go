@@ -240,3 +240,42 @@ func TestSecretsAreNotPrinted(t *testing.T) {
 		}
 	}
 }
+
+func TestPairSecrets(t *testing.T) {
+	var ids []*Identity
+	for range 3 {
+		id, err := NewIdentity(GeneratePrivateKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	derive := func(own, peer *Identity, purpose string) (outgoing, incoming string) {
+		t.Helper()
+		out, in, err := own.PairSecrets(peer.PublicKey(), purpose, 40)
+		if err != nil || len(out) != 40 || len(in) != 40 {
+			t.Fatalf("PairSecrets() = %d and %d bytes, %v", len(out), len(in), err)
+		}
+		return string(out), string(in)
+	}
+	a, b, c := ids[0], ids[1], ids[2]
+	outgoing, incoming := derive(a, b, "test")
+	if theirOutgoing, theirIncoming := derive(b, a, "test"); outgoing != theirIncoming || incoming != theirOutgoing {
+		t.Error("the two sides have different secrets")
+	}
+	seen := map[string]bool{outgoing: true, incoming: true}
+	for _, other := range []struct {
+		peer    *Identity
+		purpose string
+	}{{b, "other"}, {c, "test"}} {
+		out, in := derive(a, other.peer, other.purpose)
+		seen[out], seen[in] = true, true
+	}
+	if len(seen) != 6 {
+		t.Errorf("only %d of 6 secrets are different", len(seen))
+	}
+	// With this key, everybody would know the secret.
+	if _, _, err := a.PairSecrets(PublicKey{}, "test", 40); err == nil {
+		t.Error("PairSecrets() accepted a key of zeros")
+	}
+}
