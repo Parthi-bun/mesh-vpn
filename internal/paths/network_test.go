@@ -78,14 +78,15 @@ func newInternet(t *testing.T) *internet {
 // host is a computer with a Conn, and also its socket.
 type host struct {
 	*Conn
-	net     *internet
-	access  access
-	key     noise.PublicKey
-	private netip.Addr
-	public  netip.Addr
-	lan     int // Hosts with the same number can reach each other's private address.
-	inbox   chan datagram
-	closed  chan struct{}
+	net       *internet
+	access    access
+	key       noise.PublicKey
+	private   netip.Addr
+	public    netip.Addr
+	lan       int // Hosts with the same number can reach each other's private address.
+	inbox     chan datagram
+	closed    chan struct{}
+	closeOnce sync.Once
 
 	// Of the NAT. Guarded by net.mu.
 	ports     map[string]uint16 // By destination, or "" if they share one.
@@ -342,9 +343,17 @@ func (s socket) ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error) {
 	}
 }
 
-func (s socket) Close() error { close(s.closed); return nil }
+func (s socket) Close() error {
+	s.closeOnce.Do(func() { close(s.closed) })
+	return nil
+}
 
 func (s socket) WriteToUDPAddrPort(b []byte, destination netip.AddrPort) (int, error) {
+	select {
+	case <-s.closed:
+		return 0, net.ErrClosed
+	default:
+	}
 	n := s.net
 	n.mu.Lock()
 	defer n.mu.Unlock()

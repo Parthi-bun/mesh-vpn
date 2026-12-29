@@ -10,9 +10,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
-	"os"
 	"sync"
 	"time"
 
@@ -87,7 +87,7 @@ func (w *watcher) run(ctx context.Context, reports <-chan struct{}) {
 }
 
 // readReports notifies the channel of every report. What a report says doesn't matter.
-func readReports(socket *os.File, reports chan<- struct{}) error {
+func readReports(socket io.Reader, reports chan<- struct{}) error {
 	buffer := make([]byte, 1<<16)
 	for {
 		// If there are more reports than fit into the socket's buffer, reading fails once.

@@ -209,6 +209,30 @@ func TestMove(t *testing.T) {
 	}
 }
 
+// TestRestart has a host start again somewhere else, without any memory of earlier paths. The other
+// side must not wait until the old path counts as dead.
+func TestRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		key := noise.GeneratePrivateKey()
+		before, b := n.joinAs(key, portRestricted), n.join(portRestricted)
+		n.start(before, b)
+		talk(before, b, 10*time.Second)
+		before.leaveRelay()
+		before.Close()
+
+		after := n.joinAs(key, portRestricted)
+		n.connect(after)
+		after.SetPeers([]noise.PublicKey{b.key})
+		if gap := talk(after, b, 2*time.Second); gap > 300*time.Millisecond {
+			t.Errorf("nothing arrived for %v", gap)
+		}
+		if to := b.Route(after.key).Direct; !isDirect(after, b) || to.Addr() != after.public {
+			t.Errorf("b sends to %v, but the host is at %v now", to, after.public)
+		}
+	})
+}
+
 // TestFirstDatagramAfterMove sends one thing right after a move, when there is no way for it yet.
 // It may be the beginning of a handshake, which the tunnel would only repeat seconds later.
 func TestFirstDatagramAfterMove(t *testing.T) {

@@ -19,9 +19,13 @@ var web = netip.MustParseAddr("10.90.0.3")
 func newResolver(t *testing.T) (*Server, *net.Resolver) {
 	t.Helper()
 	server := NewServer(slog.New(slog.DiscardHandler))
-	address, err := server.listen(netip.MustParseAddr("127.0.0.1"))
+	own := netip.MustParseAddr("127.0.0.1")
+	address, err := server.listen(own)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if address.Addr() != own {
+		t.Errorf("the server listens on %v, so others may be able to ask it", address)
 	}
 	t.Cleanup(func() {
 		if err := server.Close(); err != nil {
@@ -124,6 +128,16 @@ func TestAnswer(t *testing.T) {
 		if got := answer(query, addresses); got != nil {
 			t.Errorf("%s: %x, want no answer at all", what, got)
 		}
+	}
+}
+
+// TestTimeToLive requires that nobody remembers for long what may change at any time.
+func TestTimeToLive(t *testing.T) {
+	question := query(0, 1, "web."+Domain, typeA, classInternet)
+	record := answer(question, map[string]netip.Addr{"web." + Domain: web})[len(question):]
+	const beforeTime = 2 + 2 + 2 // The name, the type and the class.
+	if seconds := binary.BigEndian.Uint32(record[beforeTime:]); seconds > 60 {
+		t.Errorf("others may remember an address for %d seconds", seconds)
 	}
 }
 

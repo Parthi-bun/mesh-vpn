@@ -2,12 +2,16 @@ package netwatch
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/netip"
 	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 var (
@@ -120,6 +124,28 @@ func TestManyReports(t *testing.T) {
 			t.Errorf("the watcher has looked %d times in %v", c.looks, 6*restTime)
 		}
 	})
+}
+
+// errorsFrom is a socket that has nothing to say, except for these errors.
+type errorsFrom []error
+
+func (s *errorsFrom) Read([]byte) (int, error) {
+	err := (*s)[0]
+	*s = (*s)[1:]
+	return 0, err
+}
+
+// TestLostReports has more reports than fit into the buffer of the socket. The kernel then throws
+// some away, and any of them may have been about another network.
+func TestLostReports(t *testing.T) {
+	reports := make(chan struct{}, 1)
+	socket := &errorsFrom{unix.ENOBUFS, io.ErrClosedPipe}
+	if err := readReports(socket, reports); !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("the watcher has given up because of %v", err)
+	}
+	if len(reports) == 0 {
+		t.Error("nobody takes another look at the network")
+	}
 }
 
 func TestIsMove(t *testing.T) {

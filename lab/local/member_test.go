@@ -21,6 +21,9 @@ func TestMember(t *testing.T) {
 		t.Errorf("this computer can't reach its own address: %v", err)
 	}
 	m.mustTransfer(t, 5<<20)
+	if mtu := interfaceWith(t, m.own).MTU; mtu != 1420 {
+		t.Errorf("the MTU of the tunnel is %d", mtu)
+	}
 	// On Linux, this needs a version of systemd that isn't too old. 249 can't do it, but 255 can.
 	if err := ping("mirror"); err != nil {
 		t.Errorf("the short name doesn't work: %v", err)
@@ -42,6 +45,28 @@ func TestMember(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustBeClean(t, before)
+}
+
+// interfaceWith returns the network interface that has a certain address.
+func interfaceWith(t *testing.T, address netip.Addr) net.Interface {
+	t.Helper()
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range interfaces {
+		addresses, err := i.Addrs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range addresses {
+			if a.(*net.IPNet).IP.Equal(address.AsSlice()) {
+				return i
+			}
+		}
+	}
+	t.Fatalf("no interface has the address %v", address)
+	return net.Interface{}
 }
 
 // TestCrash kills meshd, which then has no chance to clean up.
