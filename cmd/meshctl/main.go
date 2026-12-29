@@ -19,6 +19,7 @@ On every node, as root:
   down               stop the VPN
   status             show the other nodes and the connections to them
   ping NAME          check the connection to another node
+  measure NAME       restart the VPN many times, and see how fast it connects
 
 On the administrator's computer:
   admin init         create the key that controls a new mesh
@@ -34,11 +35,12 @@ On the administrator's computer:
 type command func(ctx context.Context, args []string) error
 
 var commands = map[string]command{
-	"up":     up,
-	"down":   down,
-	"status": status,
-	"ping":   ping,
-	"admin":  choose(adminCommands),
+	"up":      up,
+	"down":    down,
+	"status":  status,
+	"ping":    ping,
+	"measure": measureNode,
+	"admin":   choose(adminCommands),
 }
 
 var adminCommands = map[string]command{

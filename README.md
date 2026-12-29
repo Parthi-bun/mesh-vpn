@@ -245,6 +245,16 @@ go run ./cmd/natprobe stunserver2025.stunprotocol.org:3478
 
 It reports how the NAT assigns ports, whose packets it accepts, and which private routers are on the way. The result is as good as the connection during those few seconds: an outage in the middle can look like a filter. A carrier-grade NAT is only recognised if the provider uses the addresses that are reserved for it. Otherwise it is reported as port-restricted.
 
+### How well does the mesh connect from here?
+
+This connects to another node 20 times, and prints a row for a table like [the one from the lab](docs/nat-matrix.md#results). It takes about three minutes.
+
+```bash
+sudo bin/meshctl measure -network "Home Wi-Fi" web
+```
+
+Each time, it restarts the VPN with a new port, and without any memory of earlier paths. The other node and all NATs on the way then see a computer that has never been there. Open connections through the mesh don't survive this. The kind of NAT comes from `natprobe`, with the server from above.
+
 ### Limits
 
 - The mesh is IPv4 only. The tunnels between nodes can use IPv6.

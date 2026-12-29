@@ -78,6 +78,7 @@ func eventually(t *testing.T, timeout time.Duration, check func() error) {
 // mesh has two members: this computer, and a mirror inside the test.
 type mesh struct {
 	dir         string
+	server      string // Its host and port.
 	own, mirror netip.Addr
 }
 
@@ -139,7 +140,7 @@ func (m *mesh) startServer(t *testing.T, admin string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host := unused.Addr().String()
+	m.server = unused.Addr().String()
 	unused.Close()
 	logPath := filepath.Join(m.dir, "server.log")
 	log, err := os.Create(logPath)
@@ -147,7 +148,7 @@ func (m *mesh) startServer(t *testing.T, admin string) string {
 		t.Fatal(err)
 	}
 	defer log.Close()
-	server := exec.Command(filepath.Join(*programs, "mesh-control"), "-admin", admin, "-host", host, "-data", filepath.Join(m.dir, "server"))
+	server := exec.Command(filepath.Join(*programs, "mesh-control"), "-admin", admin, "-host", m.server, "-data", filepath.Join(m.dir, "server"))
 	server.Stderr = log
 	if err := server.Start(); err != nil {
 		t.Fatal(err)

@@ -39,10 +39,14 @@ func stateFlag(flags *flag.FlagSet) *string {
 	return flags.String("state", dir, "`directory` with the state of this node")
 }
 
+func interfaceFlag(flags *flag.FlagSet) *string {
+	return flags.String("interface", tun.DefaultName, "`name` of the network interface to create")
+}
+
 func up(ctx context.Context, args []string) error {
 	flags := newFlags("up", "")
 	state := stateFlag(flags)
-	name := flags.String("interface", tun.DefaultName, "`name` of the network interface to create")
+	name := interfaceFlag(flags)
 	if err := parse(flags, args, 0, 0); err != nil {
 		return err
 	}
@@ -286,6 +290,15 @@ func size(n uint64) string {
 	return fmt.Sprintf("%.1f %s", value, [...]string{"KiB", "MiB", "GiB", "TiB"}[unit])
 }
 
+// findPeer returns another node by name.
+func findPeer(s node.Status, name string) (node.Peer, error) {
+	i := slices.IndexFunc(s.Peers, func(p node.Peer) bool { return p.Name == name })
+	if i < 0 {
+		return node.Peer{}, fmt.Errorf("there is no node with the name %q", name)
+	}
+	return s.Peers[i], nil
+}
+
 // ping leaves the actual work to the system's ping, which takes the way that all other
 // programs take as well.
 func ping(ctx context.Context, args []string) error {
@@ -302,11 +315,11 @@ func ping(ctx context.Context, args []string) error {
 	if s.Standalone {
 		return errors.New("meshctl ping needs a mesh peer")
 	}
-	i := slices.IndexFunc(s.Peers, func(p node.Peer) bool { return p.Name == flags.Arg(0) })
-	if i < 0 {
-		return fmt.Errorf("there is no node with the name %q", flags.Arg(0))
+	peer, err := findPeer(s, flags.Arg(0))
+	if err != nil {
+		return err
 	}
-	command := exec.CommandContext(ctx, "ping", "-c", fmt.Sprint(*count), s.Peers[i].Address.String())
+	command := exec.CommandContext(ctx, "ping", "-c", fmt.Sprint(*count), peer.Address.String())
 	command.Stdout, command.Stderr = os.Stdout, os.Stderr
 	if err := command.Run(); err != nil {
 		if _, failed := errors.AsType[*exec.ExitError](err); failed {

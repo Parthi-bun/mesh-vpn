@@ -28,6 +28,11 @@ func TestMember(t *testing.T) {
 	if !strings.Contains(status, "active") {
 		t.Errorf("there is no post-quantum session:\n%s", status)
 	}
+	// The server's own STUN can't find out the kind of NAT.
+	results, err := m.ctl("measure", "-rounds", "1", "-stun", m.server, "mirror")
+	if err != nil || !strings.Contains(results, "| unknown | mirror | 1 of 1 |") {
+		t.Errorf("measuring the connection: %v\n%s", err, results)
+	}
 
 	if _, err := m.ctl("down"); err != nil {
 		t.Fatal(err)

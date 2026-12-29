@@ -134,6 +134,26 @@ func readIdentity(dir string) (identity, error) {
 	return i, err
 }
 
+// ForgetPaths makes a stopped node forget its port and where the others were. For them and for all
+// NATs on the way, it will be like a node that has never sent anything before.
+func ForgetPaths(dir string) error {
+	unlock, err := lock(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	path := filepath.Join(dir, networkFile)
+	var last memory
+	if err := jsonfile.Read(path, &last); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	last.ListenPort, last.Addresses = 0, nil
+	return jsonfile.Write(path, last)
+}
+
 // lock makes sure that only one process uses a state directory, which is created if needed.
 func lock(dir string) (unlock func(), err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
