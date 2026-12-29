@@ -56,6 +56,15 @@ func TestSecondStart(t *testing.T) {
 	}
 }
 
+// TestMissingCommand has no nft command, like a new server with Debian.
+func TestMissingCommand(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	_, err := Protect("mesh0", netip.MustParsePrefix("10.90.0.1/16"), slog.New(slog.DiscardHandler))
+	if err == nil || !strings.Contains(err.Error(), "a package called nftables") {
+		t.Errorf("Protect() = %v, which doesn't say what is missing", err)
+	}
+}
+
 // TestStuckCommand has an nft command that never ends. It must not keep meshd from ending.
 func TestStuckCommand(t *testing.T) {
 	fakeNFT(t, "exec sleep 60")

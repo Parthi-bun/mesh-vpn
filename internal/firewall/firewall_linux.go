@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,9 @@ type Protection struct {
 
 // protect needs the nft command.
 func protect(interfaceName string, address netip.Prefix, log *slog.Logger) (*Protection, error) {
+	if _, err := exec.LookPath("nft"); err != nil {
+		return nil, fmt.Errorf("%w (it is usually in a package called nftables)", err)
+	}
 	table := "meshvpn_" + strings.ReplaceAll(address.Addr().String(), ".", "_")
 	lock, err := acquire(table)
 	if err != nil {

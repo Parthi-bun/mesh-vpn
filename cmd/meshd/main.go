@@ -25,6 +25,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"meshvpn/internal/config"
@@ -46,7 +47,8 @@ func main() {
 		if errors.Is(err, flag.ErrHelp) {
 			return
 		}
-		fmt.Fprintln(os.Stderr, "meshd:", err)
+		// Several errors at once have a line each. But "meshctl up" only shows the last line of the log.
+		fmt.Fprintln(os.Stderr, "meshd:", strings.ReplaceAll(err.Error(), "\n", "; "))
 		os.Exit(1)
 	}
 }

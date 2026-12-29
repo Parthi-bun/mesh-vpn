@@ -34,7 +34,9 @@ The next step is to [invite nodes](../README.md#a-mesh). The server doesn't run 
 
 ## The server as a member
 
-The other programs are installed there too, so the server can join its own mesh. That makes it easy to try out the mesh with a single computer at home. `meshctl up` asks for the join key, and the last two commands have the VPN start after every reboot:
+The other programs are installed there too, so the server can join its own mesh. That makes it easy to try out the mesh with a single computer at home. Nodes on Linux need the `nft` command. Ubuntu's images for servers include it. On Debian, run `sudo apt update` and `sudo apt install nftables` first.
+
+`meshctl up` asks for the join key, and the last two commands have the VPN start after every reboot:
 
 ```bash
 sudo meshctl up
