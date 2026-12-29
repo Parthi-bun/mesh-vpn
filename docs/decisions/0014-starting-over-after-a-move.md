@@ -4,7 +4,7 @@
 
 **What happens, in this order**
 
-1. The kernel reports that interfaces, addresses or routes have changed. The node then looks at the address from which packets leave for the internet. If it is a different one, the computer has moved.
+1. The kernel reports that interfaces, addresses or routes have changed, or on Linux the rules that choose between tables of routes. The node then looks at the address from which packets leave for the internet. If it is a different one, the computer has moved.
 2. No path can be relied on any more. Packets still take the direct one, which may have survived, but also the relay.
 3. Unanswered handshakes start over, because the answer would go to the old network. Sessions can be used from everywhere, so they stay. But if the computer was asleep, those that are too old by now are deleted.
 4. The node opens new connections to the server and the relay, and asks for its external address again. If there is no answer, it repeats the question after a second, and then less and less often.

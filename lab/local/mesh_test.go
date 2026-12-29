@@ -133,6 +133,18 @@ func newMesh(t *testing.T) *mesh {
 	return m
 }
 
+// mustNoticeMove requires that meshd soon believes that it is in another network now.
+func (m *mesh) mustNoticeMove(t *testing.T) {
+	t.Helper()
+	eventually(t, 5*time.Second, func() error {
+		log, err := os.ReadFile(filepath.Join(m.state(), "meshd.log"))
+		if err == nil && !strings.Contains(string(log), "starting over in another network") {
+			return errors.New("meshd hasn't noticed the move")
+		}
+		return err
+	})
+}
+
 // startServer returns the address of the coordination server.
 func (m *mesh) startServer(t *testing.T, admin string) string {
 	t.Helper()
