@@ -7,25 +7,32 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 files=$(mktemp -d)
 trap 'rm -rf "$files"' EXIT
 go build -o "$files/" ./cmd/meshctl
+login=$(id -un)@localhost
+readonly files login
+
+fail() {
+	echo "$1" >&2
+	exit 1
+}
 
 admin() { "$files/meshctl" admin "$1" -file "$files/admin.json" "${@:2}"; }
 
 # On some of GitHub's computers, port 443 is taken. Like that one, this port needs a permission.
-set_up() { deploy/server.sh "$(id -un)@localhost" "$key" 127.0.0.1:444; }
+set_up() { deploy/server.sh "$login" "$key" 127.0.0.1:444; }
 
 # connected waits until meshd has found the server and the relay.
 connected() {
+	local status
 	for _ in {1..100}; do
-		if sudo meshctl status 2>/dev/null | grep -cE '^(Server|Relay):.*connected' | grep -qx 2 &&
-			! sudo meshctl status | grep -q 'not connected'; then
+		status=$(sudo meshctl status 2>&1) || true
+		if grep -q '^Server:.* (connected)$' <<<"$status" && grep -q '^Relay: *connected$' <<<"$status"; then
 			return
 		fi
 		sleep 0.1
 	done
-	echo "meshd isn't connected $1:" >&2
-	sudo meshctl status >&2 || true
+	echo "$status" >&2
 	sudo journalctl --unit mesh-control --unit meshd --no-pager --lines 50 >&2
-	return 1
+	fail "meshd isn't connected $1"
 }
 
 echo "== Setting up the server"
@@ -41,10 +48,7 @@ sudo systemctl enable --quiet --now meshd
 connected "after the start"
 
 echo "== Updating the server, which has to keep its key and its data"
-if [ "$(set_up)" != "$address" ]; then
-	echo "the server has another address now" >&2
-	exit 1
-fi
+[ "$(set_up)" = "$address" ] || fail "the server has another address now"
 connected "after the update"
 
 echo "== Replacing the server's data with a copy"
@@ -62,7 +66,7 @@ echo "== Stopping the VPN, which has to stay off"
 sudo meshctl down
 sleep 3
 if systemctl is-active --quiet meshd; then
-	echo "meshd runs again" >&2
-	exit 1
+	fail "meshd runs again"
 fi
+systemctl show --property LimitNOFILE --property MemoryMax mesh-control
 systemd-analyze security --no-pager mesh-control | tail -n 1
