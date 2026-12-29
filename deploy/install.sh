@@ -9,6 +9,7 @@ install -m 644 mesh-control.env /etc/default/mesh-control
 systemctl daemon-reload
 systemctl enable --quiet mesh-control
 systemctl restart mesh-control
+systemctl try-restart meshd # Only if this computer is a member of the mesh as well.
 
 # The server logs its address as soon as it is ready.
 run=$(systemctl show --property InvocationID --value mesh-control)

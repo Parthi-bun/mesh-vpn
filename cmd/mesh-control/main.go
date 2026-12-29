@@ -58,9 +58,12 @@ func run(ctx context.Context, args []string) error {
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
-	_, port, err := net.SplitHostPort(*host)
-	if err != nil || admin == (signed.PublicKey{}) {
+	if *host == "" || admin == (signed.PublicKey{}) {
 		return errors.New("-admin and -host are required")
+	}
+	_, port, err := net.SplitHostPort(*host)
+	if err != nil {
+		return fmt.Errorf("-host: %w", err)
 	}
 	if *listen == "" {
 		*listen = net.JoinHostPort("", port)

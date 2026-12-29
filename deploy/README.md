@@ -4,7 +4,7 @@ The mesh needs one computer that all others can reach: the coordination server, 
 
 - a public IPv4 address, and `systemd`, as in current versions of Debian and Ubuntu
 - an SSH login as root, or as a user that may use `sudo` without a password
-- port 443, open for TCP **and** UDP. Many providers have a firewall of their own, which has to let both through. If only UDP is blocked, the mesh works, but everything goes through the relay.
+- port 443, open for TCP **and** UDP. Many providers have a firewall of their own, which has to let both through. If only UDP is blocked, the mesh works, but nodes behind a NAT can't find out their public addresses. Most connections then go through the relay.
 
 Give the server a name if you own a domain. Nodes remember how to reach it, and with an address instead of a name, all of them would have to join again if it ever changed.
 
@@ -19,7 +19,7 @@ bin/meshctl admin init
 Then install the server. You can leave out its name if it has none:
 
 ```bash
-deploy/server.sh root@203.0.113.5 PUBLIC_KEY control.example.com:443
+deploy/server.sh root@203.0.113.5 PUBLIC_KEY control.example.com
 ```
 
 This builds the programs, copies them there, and starts the server now and after every reboot. At the end, it prints an address that starts with `mesh://`. Your computer needs that:
@@ -30,7 +30,7 @@ bin/meshctl admin connect mesh://control.example.com:443/...
 
 The next step is to [invite nodes](../README.md#a-mesh). The server doesn't run as root, and can only change files in its own directory. `ssh root@203.0.113.5 journalctl -u mesh-control` shows what it logs.
 
-**Updating:** run `server.sh` again. Connections between nodes go on meanwhile, except for those through the relay, which pause for a moment.
+**Updating:** run `server.sh` again, with the same public key and name. Both are in `/etc/default/mesh-control` on the server. Connections between nodes go on meanwhile, except for those through the relay, which pause for a moment. The rest of the system needs updates as well. On Debian and Ubuntu, the package `unattended-upgrades` installs the important ones by itself.
 
 ## The server as a member
 

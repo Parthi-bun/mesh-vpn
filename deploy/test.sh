@@ -15,6 +15,9 @@ fail() {
 	exit 1
 }
 
+# must_fail runs a command that isn't allowed to succeed.
+must_fail() { if "$@"; then fail "this should have failed: $*"; fi; }
+
 admin() { "$files/meshctl" admin "$1" -file "$files/admin.json" "${@:2}"; }
 
 # On some of GitHub's computers, port 443 is taken. Like that one, this port needs a permission.
@@ -35,6 +38,9 @@ connected() {
 	fail "meshd isn't connected $1"
 }
 
+# run_of tells one run of a service from the next.
+run_of() { systemctl show --property InvocationID --value "$1"; }
+
 echo "== Setting up the server"
 key=$(admin init | head -n 1)
 address=$(set_up)
@@ -46,8 +52,16 @@ admin invite web | grep -o 'mesh://.*' | sudo meshctl up
 sudo systemctl enable --quiet --now meshd
 connected "after the start"
 
+echo "== Refusing arguments that would stop the server"
+run=$(run_of mesh-control)
+must_fail deploy/server.sh "$login" "$key" https://127.0.0.1:444
+must_fail deploy/server.sh "$login" "${key%=}" 127.0.0.1:444
+[ "$(run_of mesh-control)" = "$run" ] || fail "the server was stopped"
+
 echo "== Updating the server, which has to keep its key and its data"
+run=$(run_of meshd)
 [ "$(set_up)" = "$address" ] || fail "the server has another address now"
+[ "$(run_of meshd)" != "$run" ] || fail "meshd still runs the old program"
 connected "after the update"
 
 echo "== Replacing the server's data with a copy"

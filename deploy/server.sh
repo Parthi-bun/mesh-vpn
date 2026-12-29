@@ -2,27 +2,35 @@
 # Installs the coordination server on another computer, or updates it there. That computer needs
 # Linux with systemd, and an SSH login as root or as a user that may use sudo without a password.
 #
-#   deploy/server.sh root@203.0.113.5 PUBLIC_KEY [NAME:PORT]
+#   deploy/server.sh root@203.0.113.5 PUBLIC_KEY [NAME[:PORT]]
 #
 # PUBLIC_KEY is what "meshctl admin init" has printed. NAME:PORT is how the nodes reach the
-# server. Without it, that is port 443 at the address that SSH uses. At the end, this prints the
-# address for "meshctl admin connect".
+# server. Without a name, that is the address that SSH uses, and the usual port is 443. At the end,
+# this prints the address for "meshctl admin connect".
 set -euo pipefail
 
-if [ $# -lt 2 ] || [ $# -gt 3 ]; then
-	echo "usage: deploy/server.sh USER@COMPUTER PUBLIC_KEY [NAME:PORT]" >&2
+fail() {
+	echo "$1" >&2
 	exit 2
+}
+
+if [ $# -lt 2 ] || [ $# -gt 3 ]; then
+	fail "usage: deploy/server.sh USER@COMPUTER PUBLIC_KEY [NAME[:PORT]]"
 fi
-readonly login=$1 key=$2 host=${3:-${1##*@}:443}
+readonly login=$1 key=$2
+
+# A server that already runs would stop if one of these was wrong.
+host=${3:-$(ssh -T -G "$login" | awk '$1 == "hostname" { print $2 }')}
+[[ $host == *:* ]] || host+=:443
+[[ $key =~ ^[A-Za-z0-9+/]{43}=$ ]] || fail "$key isn't a public key"
+[[ $host =~ ^[A-Za-z0-9.-]+:[0-9]{1,5}$ ]] || fail "$host isn't a name or an IPv4 address with a port"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-case $(ssh "$login" uname -m) in
+processor=$(ssh "$login" uname -m)
+case $processor in
 	x86_64) architecture=amd64 ;;
 	aarch64) architecture=arm64 ;;
-	*)
-		echo "$login has an unknown kind of processor" >&2
-		exit 1
-		;;
+	*) fail "$login has an unknown kind of processor: $processor" ;;
 esac
 
 files=$(mktemp -d)
