@@ -57,6 +57,7 @@ These tests use the same commands as people do, starting with `meshctl admin ini
 | `TestLostDirectPath` | A router silently drops the packets of the direct path during a TCP connection, and later lets them through again. |
 | `TestRouterRestart` | A home router forgets all its mappings during a TCP connection. |
 | `TestRelayRestart` | The server restarts during a TCP connection that depends on the relay. |
+| `TestServerAsMember` | The server's computer joins the mesh as well, and a laptop moves to other networks during a TCP connection to it. |
 | `TestMeasure` | `meshctl measure`, which is meant for real networks, is used where the right answer is known. |
 
 `TestMatrix` and `TestMove` do everything once by default. After `./lab`, `-rounds 20` repeats it, and `-report FILE` writes down the measurements. Every round of the matrix has new networks.

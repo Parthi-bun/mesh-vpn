@@ -220,6 +220,21 @@ func (c *conversation) move(t *testing.T, m *member, network *netlab.Network, pe
 	return pause
 }
 
+// TestServerAsMember has the computer of the coordination server join the mesh as well. Its address
+// is public, so there is a direct path to it from every network that lets UDP out.
+func TestServerAsMember(t *testing.T) {
+	t.Parallel()
+	h := newHeadquarters(t)
+	laptop, web := h.joinFrom(t, h.internet.Join(t, netlab.PortRestricted), "laptop"), h.joinFrom(t, h.Host, "web")
+	c := h.startConversation(t, laptop, web)
+	laptop.mustConnectDirectly(t, web, 5*time.Second)
+	for _, access := range []netlab.Access{netlab.CarrierGrade, netlab.Symmetric, netlab.PortRestricted} {
+		pause := c.move(t, laptop, h.internet.Behind(t, access), web, true)
+		t.Logf("moving to a network with %s access took %v", access, pause.Round(time.Millisecond))
+	}
+	c.end(t, maxMovePause)
+}
+
 // TestLostDirectPath has a router block the direct path during a conversation, and allow it
 // again later.
 func TestLostDirectPath(t *testing.T) {
