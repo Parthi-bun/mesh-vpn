@@ -67,12 +67,12 @@ func send(ctx context.Context, key [32]byte) error {
 		return err
 	}
 
-	// Short bursts fill the handshake queue while leaving CPU time for
-	// the real peer to answer a cookie challenge on this four-core VM.
+	// Each burst fills half of the handshake queue, which makes a node count as overloaded. The
+	// time in between is for the real peer. It has to get through, even on a slow computer.
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		for range 512 {
+		for range 128 {
 			// Type 1, three reserved zeros, random sender index, ephemeral
 			// and ciphertext, then MAC1 over the prefix and an empty MAC2.
 			var packet [148]byte
