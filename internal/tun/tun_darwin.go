@@ -2,6 +2,7 @@ package tun
 
 import (
 	"cmp"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"meshvpn/internal/command"
 	"meshvpn/internal/packet"
 )
 
@@ -96,14 +98,17 @@ func attach(fd int, unit uint32) (string, error) {
 // a route to the network around it, unless the address is the zero Prefix. The system
 // forgets both when the device is gone.
 func (d *Device) BringUp(mtu int, address netip.Prefix) error {
-	settings := []string{"mtu", strconv.Itoa(mtu), "up"}
+	configure := func(settings ...string) error {
+		settings = append(append([]string{d.name}, settings...), "mtu", strconv.Itoa(mtu), "up")
+		_, err := command.Run(context.Background(), "", "/sbin/ifconfig", settings...)
+		return err
+	}
 	if !address.IsValid() {
-		return run("/sbin/ifconfig", append([]string{d.name}, settings...)...)
+		return configure()
 	}
 	// To macOS, the device is a cable with a single computer at the other end. Here it leads to
 	// a whole network, which needs a route. The other end gets the node's own address.
-	own := address.Addr().String()
-	if err := run("/sbin/ifconfig", append([]string{d.name, "inet", address.String(), own}, settings...)...); err != nil {
+	if err := configure("inet", address.String(), address.Addr().String()); err != nil {
 		return err
 	}
 	d.packets = loopback{d.packets, address.Addr()}
@@ -112,20 +117,12 @@ func (d *Device) BringUp(mtu int, address netip.Prefix) error {
 
 // addRoute sends all packets for a network to an interface.
 func addRoute(network netip.Prefix, interfaceName string) error {
-	command := exec.Command("/sbin/route", "-n", "add", "-inet", network.String(), "-interface", interfaceName)
+	route := exec.Command("/sbin/route", "-n", "add", "-inet", network.String(), "-interface", interfaceName)
 	var problems strings.Builder
-	command.Stderr = &problems
+	route.Stderr = &problems
 	// The exit status is 0 even if there already is a route for the network.
-	if err := command.Run(); err != nil || problems.Len() > 0 {
-		return fmt.Errorf("%v: %s (%w)", command, strings.TrimSpace(problems.String()), cmp.Or(err, errNoRoute))
-	}
-	return nil
-}
-
-func run(path string, args ...string) error {
-	command := exec.Command(path, args...)
-	if out, err := command.CombinedOutput(); err != nil {
-		return fmt.Errorf("%v: %w: %s", command, err, strings.TrimSpace(string(out)))
+	if err := route.Run(); err != nil || problems.Len() > 0 {
+		return fmt.Errorf("%v: %s (%w)", route, strings.TrimSpace(problems.String()), cmp.Or(err, errNoRoute))
 	}
 	return nil
 }

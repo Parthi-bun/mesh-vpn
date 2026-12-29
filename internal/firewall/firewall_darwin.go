@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"meshvpn/internal/command"
 )
 
 // pfctl controls pf, the firewall in the kernel of macOS.
@@ -40,6 +42,9 @@ cat >/dev/null
 
 var tokenPattern = regexp.MustCompile(`Token : (\d+)`)
 
+// cleanUpTimeout is how long removing the rules may take.
+const cleanUpTimeout = 10 * time.Second
+
 // Protection is in force until Remove is called or the process ends.
 type Protection struct {
 	alive   io.Closer // The input of the process that cleans up.
@@ -58,7 +63,7 @@ func Protect(interfaceName string, address netip.Prefix, _ *slog.Logger) (*Prote
 
 func protect(interfaceName string, address netip.Prefix) (*Protection, error) {
 	ctx := context.Background()
-	mainRules, err := run(ctx, "", pfctl, "-s", "rules")
+	mainRules, err := command.Run(ctx, "", pfctl, "-s", "rules")
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +72,7 @@ func protect(interfaceName string, address netip.Prefix) (*Protection, error) {
 	}
 
 	// pf stays on until everyone who has asked for it returns their token.
-	out, err := run(ctx, "", pfctl, "-E")
+	out, err := command.Run(ctx, "", pfctl, "-E")
 	if err != nil {
 		return nil, err
 	}
@@ -78,11 +83,11 @@ func protect(interfaceName string, address netip.Prefix) (*Protection, error) {
 	anchor := "com.apple/meshvpn." + interfaceName
 	p, err := startCleanUp(anchor, token[1])
 	if err != nil {
-		_, releaseErr := run(ctx, "", pfctl, "-X", token[1])
+		_, releaseErr := command.Run(ctx, "", pfctl, "-X", token[1])
 		return nil, errors.Join(err, releaseErr)
 	}
 	script := fmt.Sprintf(rules, interfaceName, address.Addr(), address.Masked())
-	if _, err := run(ctx, script, pfctl, "-a", anchor, "-f", "-"); err != nil {
+	if _, err := command.Run(ctx, script, pfctl, "-a", anchor, "-f", "-"); err != nil {
 		return nil, errors.Join(err, p.Remove())
 	}
 	return p, nil
@@ -90,19 +95,19 @@ func protect(interfaceName string, address netip.Prefix) (*Protection, error) {
 
 // startCleanUp starts the process that removes the rules after this one has ended.
 func startCleanUp(anchor, token string) (*Protection, error) {
-	command := exec.Command("/bin/sh", "-c", cleanUp, "sh", anchor, token)
-	command.Stderr = os.Stderr
+	shell := exec.Command("/bin/sh", "-c", cleanUp, "sh", anchor, token)
+	shell.Stderr = os.Stderr
 	// Ctrl-C in a terminal goes to all processes of a session, and must not stop this one.
-	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	input, err := command.StdinPipe()
+	shell.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	input, err := shell.StdinPipe()
 	if err != nil {
 		return nil, err
 	}
-	if err := command.Start(); err != nil {
+	if err := shell.Start(); err != nil {
 		return nil, err
 	}
 	p := &Protection{alive: input, cleaned: make(chan error, 1)}
-	go func() { p.cleaned <- command.Wait() }()
+	go func() { p.cleaned <- shell.Wait() }()
 	return p, nil
 }
 
@@ -115,7 +120,7 @@ func (p *Protection) Remove() error {
 			return fmt.Errorf("removing the rules of pf: %w", err)
 		}
 		return nil
-	case <-time.After(commandTimeout):
+	case <-time.After(cleanUpTimeout):
 		return errors.New("removing the rules of pf takes too long")
 	}
 }

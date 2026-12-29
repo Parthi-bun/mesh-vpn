@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"meshvpn/internal/command"
 )
 
 // refreshInterval is how often the rules are put in place again. The system's own firewall
@@ -91,6 +93,6 @@ func (p *Protection) Remove() error {
 
 // nft applies all changes in a script, or none.
 func nft(ctx context.Context, script string) error {
-	_, err := run(ctx, script, "nft", "-f", "-")
+	_, err := command.Run(ctx, script, "nft", "-f", "-")
 	return err
 }
