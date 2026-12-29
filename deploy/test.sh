@@ -21,7 +21,7 @@ must_fail() { if "$@"; then fail "this should have failed: $*"; fi; }
 admin() { "$files/meshctl" admin "$1" -file "$files/admin.json" "${@:2}"; }
 
 # On some of GitHub's computers, port 443 is taken. Like that one, this port needs a permission.
-set_up() { deploy/server.sh "$login" "$key" 127.0.0.1:444; }
+set_up() { deploy/server.sh "$@" "$login" "$key" 127.0.0.1:444; }
 
 # connected waits until meshd has found the server and the relay.
 connected() {
@@ -64,9 +64,21 @@ run=$(run_of meshd)
 [ "$(run_of meshd)" != "$run" ] || fail "meshd still runs the old program"
 connected "after the update"
 
-echo "== Replacing the server's data with a copy"
-sudo sh -c 'systemctl stop mesh-control; tar -C /var/lib/private -cz mesh-control; systemctl start mesh-control' >"$files/copy.tar.gz"
-sudo sh -c 'systemctl stop mesh-control; cd /var/lib/private && rm -rf mesh-control && tar -xz; systemctl start mesh-control' <"$files/copy.tar.gz"
+echo "== Losing the server's data, and continuing with a copy"
+copy=$files/copy.tar.gz
+deploy/backup.sh "$login" "$copy"
+[ "$(stat --format %a "$copy")" = 600 ] || fail "others can read the server's key"
+checksum=$(sha256sum "$copy")
+mkdir "$files/broken"
+printf '#!/bin/sh\necho incomplete\nexit 255\n' >"$files/broken/ssh"
+chmod +x "$files/broken/ssh"
+must_fail env "PATH=$files/broken:$PATH" deploy/backup.sh "$login" "$copy"
+[ "$(sha256sum "$copy")" = "$checksum" ] || fail "an incomplete copy has replaced a good one"
+must_fail set_up -copy "$copy" # The server still has its data.
+sudo systemctl stop mesh-control
+sudo rm -r /var/lib/private/mesh-control
+[ "$(set_up -copy "$copy")" = "$address" ] || fail "the server has another address now"
+admin connect "$address"
 connected "after that"
 
 echo "== Killing both programs"

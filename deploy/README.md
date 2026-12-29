@@ -52,14 +52,24 @@ Everybody on the internet can try to break into this computer, so leave it out o
 
 ## Keeping a copy
 
-The server's key and database are in `/var/lib/private/mesh-control`. No node accepts a server with another key, so keep a copy:
+Nodes only trust a server that has the same key as before, so keep a copy of its data. This stops the server for a moment:
 
 ```bash
-ssh root@203.0.113.5 'systemctl stop mesh-control; tar -C /var/lib/private -cz mesh-control; systemctl start mesh-control' >mesh-control.tar.gz
+deploy/backup.sh root@203.0.113.5 mesh-control.tar.gz
 ```
 
-To continue on a new server, set it up with `server.sh` and the same name, and then replace its data:
+Make a new copy after you have invited somebody. Keep the file secret, because whoever has it can pretend to be the server.
+
+If the server is lost, set up a new one with the copy. The name has to lead to the new server, and the old one must be off:
 
 ```bash
-ssh root@203.0.113.6 'systemctl stop mesh-control; cd /var/lib/private && rm -rf mesh-control && tar -xz; systemctl start mesh-control' <mesh-control.tar.gz
+deploy/server.sh -copy mesh-control.tar.gz root@203.0.113.6 PUBLIC_KEY control.example.com
 ```
+
+The copy may be older than your last decisions. Somebody who has been revoked since then is a member again, until your computer sends the newest policy:
+
+```bash
+bin/meshctl admin connect mesh://control.example.com:443/...
+```
+
+The server doesn't know nodes that have joined since the copy was made. They have to join again: use `meshctl admin revoke` and `meshctl admin invite` for each of them. Then stop the VPN there, delete `/var/lib/meshvpn` (on macOS, `/var/db/meshvpn`), and start it with the new join key.
