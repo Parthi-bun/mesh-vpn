@@ -4,6 +4,7 @@ package local
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,6 +12,11 @@ import (
 )
 
 var pingOptions = []string{"-t", "2"} // Seconds.
+
+// lookUp asks the system for a name, in the same way as any program.
+func lookUp(name string) (string, error) {
+	return try("ping", append(slices.Clone(pingOptions), "-c", "1", name)...)
+}
 
 var (
 	tokenAge    = regexp.MustCompile(`\d+ days \d+:\d+:\d+`)

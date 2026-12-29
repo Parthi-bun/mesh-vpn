@@ -24,9 +24,10 @@ func TestMember(t *testing.T) {
 	if mtu := interfaceWith(t, m.own).MTU; mtu != 1420 {
 		t.Errorf("the MTU of the tunnel is %d", mtu)
 	}
-	// On Linux, this needs a version of systemd that isn't too old. 249 can't do it, but 255 can.
-	if err := ping("mirror"); err != nil {
+	if out, err := lookUp("mirror"); err != nil {
 		t.Errorf("the short name doesn't work: %v", err)
+	} else if !strings.Contains(out, m.mirror.String()) {
+		t.Errorf("the short name doesn't lead to %v: %s", m.mirror, out)
 	}
 	status, err := m.ctl("status")
 	if err != nil {

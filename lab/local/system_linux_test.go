@@ -11,6 +11,10 @@ import (
 
 var pingOptions = []string{"-W", "2"} // Seconds.
 
+// lookUp asks systemd-resolved for a name. Programs ask in another way, which also depends on
+// /etc/resolv.conf. Some of GitHub's computers have one of their own that doesn't know the mesh.
+func lookUp(name string) (string, error) { return try("resolvectl", "query", name) }
+
 // traces lists what the VPN changes in the system.
 func traces(t *testing.T) string {
 	t.Helper()
