@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/netip"
-	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"meshvpn/internal/command"
@@ -61,9 +61,13 @@ func protect(interfaceName string, address netip.Prefix, log *slog.Logger) (*Pro
 		return nil, fmt.Errorf("%w (it is usually in a package called nftables)", err)
 	}
 	table := "meshvpn_" + strings.ReplaceAll(address.Addr().String(), ".", "_")
-	lock, err := acquire(table)
+	path, err := lockPath(table)
 	if err != nil {
-		return nil, fmt.Errorf("%w (is it in use already?)", err)
+		return nil, err
+	}
+	lock, err := acquire(path)
+	if err != nil {
+		return nil, err
 	}
 	defer lock.Close() // From then on, only the cleaner holds it.
 	cleaner, err := startCleaner(lock, remove, table)
@@ -83,16 +87,13 @@ func protect(interfaceName string, address netip.Prefix, log *slog.Logger) (*Pro
 	}}, nil
 }
 
-// acquire returns a lock that nobody else can get until every process has closed it. The kernel
-// allows only one socket with a name in each network namespace, which is also where the rules are.
-// The "@" keeps the name out of the file system, so nothing is left after a crash.
-func acquire(name string) (*os.File, error) {
-	socket, err := net.ListenUnix("unix", &net.UnixAddr{Name: "@" + name, Net: "unix"})
-	if err != nil {
-		return nil, err
+// lockPath is a different file in every network namespace, because each has its own rules.
+func lockPath(table string) (string, error) {
+	var namespace syscall.Stat_t
+	if err := syscall.Stat("/proc/self/ns/net", &namespace); err != nil {
+		return "", fmt.Errorf("which network namespace is this? %w", err)
 	}
-	defer socket.Close()
-	return socket.File()
+	return filepath.Join(lockDir, fmt.Sprintf("%s-%d.lock", table, namespace.Ino)), nil
 }
 
 func refresh(ctx context.Context, script string, log *slog.Logger) {

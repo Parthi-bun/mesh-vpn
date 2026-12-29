@@ -7,6 +7,7 @@
 package firewall
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,9 @@ import (
 	"syscall"
 	"time"
 )
+
+// lockDir belongs to the system, which empties it when the computer starts.
+var lockDir = "/var/run"
 
 // Protect makes sure that packets for the address, and those from and to the network around it, only
 // take one interface, which must exist already. It fails if another process does the same for this
@@ -35,15 +39,18 @@ const cleanUpTimeout = 10 * time.Second
 // cleaner is a small second process. It removes the rules after this one has ended, even if that
 // was a crash. The kernel would keep them.
 type cleaner struct {
-	input io.Closer // It ends together with this process.
-	done  chan error
+	process *exec.Cmd
+	input   io.Closer // It ends together with this process.
+	done    chan error
+	script  string
+	args    []string
 }
 
 // waitForEnd is the beginning of a cleaner's script. A service manager that stops all processes
 // of a service at once must not stop this one too early.
 const waitForEnd = `
 trap '' TERM
-cat >/dev/null
+while read -r line; do :; done
 `
 
 // startCleaner starts a process that waits, and then runs a script for the shell.
@@ -51,33 +58,57 @@ cat >/dev/null
 // It holds the lock on the rules as well, until they are gone. Otherwise a new process could put
 // its own in place right after a crash, and then lose them to the cleaner of the old one.
 func startCleaner(lock *os.File, script string, args ...string) (*cleaner, error) {
-	shell := exec.Command("/bin/sh", append([]string{"-c", waitForEnd + script, "sh"}, args...)...)
-	shell.Stderr = os.Stderr
-	shell.ExtraFiles = []*os.File{lock}
+	c := &cleaner{done: make(chan error, 1), script: script, args: args}
+	c.process = shell(context.Background(), waitForEnd+script, args)
+	c.process.ExtraFiles = []*os.File{lock}
 	// Ctrl-C in a terminal goes to all processes of a session, and must not stop this one either.
-	shell.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	input, err := shell.StdinPipe()
-	if err != nil {
+	c.process.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	var err error
+	if c.input, err = c.process.StdinPipe(); err != nil {
 		return nil, err
 	}
-	if err := shell.Start(); err != nil {
+	if err := c.process.Start(); err != nil {
 		return nil, err
 	}
-	c := &cleaner{input: input, done: make(chan error, 1)}
-	go func() { c.done <- shell.Wait() }()
+	go func() { c.done <- c.process.Wait() }()
 	return c, nil
 }
 
 // clean has the process do its work now.
 func (c *cleaner) clean() error {
 	c.input.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), cleanUpTimeout)
+	defer cancel()
 	select {
 	case err := <-c.done:
+		if err != nil {
+			err = shell(ctx, c.script, c.args).Run() // Somebody may have killed the process.
+		}
 		if err != nil {
 			return fmt.Errorf("removing the firewall rules: %w", err)
 		}
 		return nil
-	case <-time.After(cleanUpTimeout):
+	case <-ctx.Done():
 		return errors.New("removing the firewall rules takes too long")
 	}
+}
+
+// shell returns a command that runs a script. Its complaints end up in the log.
+func shell(ctx context.Context, script string, args []string) *exec.Cmd {
+	command := exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", script, "sh"}, args...)...)
+	command.Stderr = os.Stderr
+	return command
+}
+
+// acquire returns a lock that nobody else can get until every process has closed it. The empty
+// file stays, because a new one with the same name would have a lock of its own.
+func acquire(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return nil, errors.Join(fmt.Errorf("another process protects the same address: %w", err), file.Close())
+	}
+	return file, nil
 }

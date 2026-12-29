@@ -16,6 +16,7 @@ import (
 func fakeNFT(t *testing.T, script string) string {
 	t.Helper()
 	dir := t.TempDir()
+	lockDir = dir // The usual one is only for root.
 	t.Setenv("DIR", dir)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	if err := os.WriteFile(filepath.Join(dir, "nft"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {

@@ -44,3 +44,30 @@ func TestCleaner(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// TestKilledCleaner kills the process that should remove the rules. Then somebody else has to.
+func TestKilledCleaner(t *testing.T) {
+	dir := t.TempDir()
+	rules := filepath.Join(dir, "rules")
+	if err := os.WriteFile(rules, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := acquire(filepath.Join(dir, "lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	cleaner, err := startCleaner(lock, `rm "$1"`, rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cleaner.process.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleaner.clean(); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(rules); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the rules are still there (%v)", err)
+	}
+}

@@ -16,6 +16,6 @@
 - Linux never sends out packets for its own address. macOS sends them into the tunnel, so `meshd` hands them back.
 - `pf` is off by default. `meshd` turns it on, and off again unless another program needs it too, which `pf` keeps count of.
 - The rules are below `com.apple/`, because the original `/etc/pf.conf` only includes rules from there. In return, they survive when that file is loaded again. `meshd` refuses to start if the line for it is missing. It doesn't notice if somebody turns `pf` off later, or loads completely different rules.
-- The second process holds a lock until the rules are gone. Without it, a `meshd` that starts right after a crash could lose its new rules to the process that cleans up the old ones.
+- The second process holds a lock until the rules are gone. Without it, a `meshd` that starts right after a crash could lose its new rules to the process that cleans up the old ones. If both processes are killed at once, the rules stay until the next start.
 - After the end, an empty set of rules and an empty file for the lock are left until the Mac restarts. No command can remove the name of the first, and a lock doesn't work if its file can be replaced.
 - One Mac can't be divided into several, as the lab does with Linux. The tests make it a member of a mesh with one other, which sends every packet back with the two addresses swapped. So the Mac talks to itself, but through the tunnel.
