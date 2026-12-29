@@ -6,20 +6,24 @@
 // from the network. Packets start at the IP header.
 package tun
 
-import "os"
+import "io"
 
 // Device is a TUN device. It exists until Close is called or the process ends.
 type Device struct {
-	file *os.File
+	name    string
+	packets io.ReadWriteCloser
 }
+
+// Name is what the operating system calls the device.
+func (d *Device) Name() string { return d.name }
 
 // Read reads one packet. A packet longer than b is truncated, so b should be at
 // least as large as the device's MTU.
-func (d *Device) Read(b []byte) (int, error) { return d.file.Read(b) }
+func (d *Device) Read(b []byte) (int, error) { return d.packets.Read(b) }
 
 // Write writes one packet.
-func (d *Device) Write(packet []byte) (int, error) { return d.file.Write(packet) }
+func (d *Device) Write(packet []byte) (int, error) { return d.packets.Write(packet) }
 
 // Close removes the device and unblocks any Read in progress, which then
 // returns an error that wraps [os.ErrClosed].
-func (d *Device) Close() error { return d.file.Close() }
+func (d *Device) Close() error { return d.packets.Close() }

@@ -50,7 +50,7 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("meshd", flag.ContinueOnError)
-	name := flags.String("interface", "mesh0", "`name` of the TUN device to create")
+	name := flags.String("interface", tun.DefaultName, "`name` of the TUN device to create")
 	state := flags.String("state", "", "`directory` with the state of a member of a mesh")
 	statusDir := flags.String("status-dir", "", "private `directory` for meshctl status with -config")
 	path := flags.String("config", "", "`file` with keys and peers, to run without a mesh")
@@ -90,14 +90,19 @@ type protectedTUN struct {
 }
 
 func openProtected(name string, mtu int, address netip.Prefix, log *slog.Logger) (device.TUN, error) {
-	protection, err := firewall.Protect(name, address, log)
+	tunnel, err := tun.Create(name)
 	if err != nil {
 		return nil, err
 	}
-	tunnel, err := tun.Create(name, mtu, address)
+	// The address is protected before the computer has it.
+	protection, err := firewall.Protect(tunnel.Name(), address, log)
 	if err != nil {
-		return nil, errors.Join(err, protection.Remove())
+		return nil, errors.Join(err, tunnel.Close())
 	}
+	if err := tunnel.BringUp(mtu, address); err != nil {
+		return nil, errors.Join(err, tunnel.Close(), protection.Remove())
+	}
+	log.Info("network interface is up", "interface", tunnel.Name(), "address", address, "mtu", mtu)
 	return protectedTUN{tunnel, protection}, nil
 }
 
@@ -116,9 +121,12 @@ func runAlone(ctx context.Context, name, path, statusDir string, mtu int, log *s
 	if err != nil {
 		return err
 	}
-	tunnel, err := tun.Create(name, mtu, netip.Prefix{})
+	tunnel, err := tun.Create(name)
 	if err != nil {
 		return errors.Join(err, conn.Close())
+	}
+	if err := tunnel.BringUp(mtu, netip.Prefix{}); err != nil {
+		return errors.Join(err, tunnel.Close(), conn.Close())
 	}
 	d, err := device.New(device.Config{
 		PrivateKey: settings.PrivateKey,
@@ -129,13 +137,13 @@ func runAlone(ctx context.Context, name, path, statusDir string, mtu int, log *s
 		return errors.Join(err, tunnel.Close(), conn.Close())
 	}
 	if statusDir != "" {
-		closeStatus, err := node.ServeTunnelStatus(ctx, statusDir, name, d, log)
+		closeStatus, err := node.ServeTunnelStatus(ctx, statusDir, tunnel.Name(), d, log)
 		if err != nil {
 			return errors.Join(err, tunnel.Close(), conn.Close())
 		}
 		defer closeStatus()
 	}
-	log.Info("tunnel is up", "interface", name, "listen", conn.LocalAddr(), "mtu", mtu, "peers", len(settings.Peers))
+	log.Info("tunnel is up", "interface", tunnel.Name(), "listen", conn.LocalAddr(), "mtu", mtu, "peers", len(settings.Peers))
 	return d.Run(ctx)
 }
 

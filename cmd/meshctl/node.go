@@ -19,6 +19,7 @@ import (
 
 	"meshvpn/internal/control"
 	"meshvpn/internal/node"
+	"meshvpn/internal/tun"
 )
 
 const (
@@ -36,7 +37,7 @@ func stateFlag(flags *flag.FlagSet) *string {
 func up(ctx context.Context, args []string) error {
 	flags := newFlags("up", "")
 	state := stateFlag(flags)
-	name := flags.String("interface", "mesh0", "`name` of the network interface to create")
+	name := flags.String("interface", tun.DefaultName, "`name` of the network interface to create")
 	if err := parse(flags, args, 0, 0); err != nil {
 		return err
 	}

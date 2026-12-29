@@ -10,12 +10,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// DefaultName is what a device is called if there is no reason for another name.
+const DefaultName = "mesh0"
+
 const clonePath = "/dev/net/tun"
 
-// Create makes a TUN device, sets its MTU and brings it up. The device gets an IPv4
-// address, and a route to the network around it, unless the address is the zero Prefix.
-// It needs the CAP_NET_ADMIN capability.
-func Create(name string, mtu int, address netip.Prefix) (*Device, error) {
+// Create makes a TUN device. It can't be used until BringUp is called. This needs the
+// CAP_NET_ADMIN capability.
+func Create(name string) (*Device, error) {
 	// Non-blocking mode lets the Go runtime wait for packets without tying up a
 	// thread, and lets Close interrupt a Read.
 	fd, err := unix.Open(clonePath, unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
@@ -27,11 +29,7 @@ func Create(name string, mtu int, address netip.Prefix) (*Device, error) {
 	}
 	// os.NewFile registers the descriptor with the runtime's poller, which only
 	// works once the descriptor is attached to a device.
-	device := &Device{file: os.NewFile(uintptr(fd), clonePath)}
-	if err := bringUp(name, mtu, address); err != nil {
-		return nil, errors.Join(err, device.Close())
-	}
-	return device, nil
+	return &Device{name: name, packets: os.NewFile(uintptr(fd), clonePath)}, nil
 }
 
 // attach turns fd into the packet side of a new interface.
@@ -48,8 +46,9 @@ func attach(fd int, name string) error {
 	return nil
 }
 
-// bringUp sets the MTU and address of an interface and enables it.
-func bringUp(name string, mtu int, address netip.Prefix) error {
+// BringUp sets the MTU of the device and enables it. The device gets an IPv4 address, and
+// a route to the network around it, unless the address is the zero Prefix.
+func (d *Device) BringUp(mtu int, address netip.Prefix) error {
 	// Interface settings are changed through a socket. Any kind will do.
 	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
@@ -57,27 +56,27 @@ func bringUp(name string, mtu int, address netip.Prefix) error {
 	}
 	defer unix.Close(fd)
 
-	request, err := unix.NewIfreq(name)
+	request, err := unix.NewIfreq(d.name)
 	if err != nil {
-		return fmt.Errorf("interface name %q: %w", name, err)
+		return fmt.Errorf("interface name %q: %w", d.name, err)
 	}
 	request.SetUint32(uint32(mtu))
 	if err := unix.IoctlIfreq(fd, unix.SIOCSIFMTU, request); err != nil {
-		return fmt.Errorf("set MTU of %s to %d: %w", name, mtu, err)
+		return fmt.Errorf("set MTU of %s to %d: %w", d.name, mtu, err)
 	}
 
 	if address.IsValid() {
-		if err := setAddress(fd, name, address); err != nil {
-			return fmt.Errorf("set address of %s to %v: %w", name, address, err)
+		if err := setAddress(fd, d.name, address); err != nil {
+			return fmt.Errorf("set address of %s to %v: %w", d.name, address, err)
 		}
 	}
 
 	if err := unix.IoctlIfreq(fd, unix.SIOCGIFFLAGS, request); err != nil {
-		return fmt.Errorf("get flags of %s: %w", name, err)
+		return fmt.Errorf("get flags of %s: %w", d.name, err)
 	}
 	request.SetUint16(request.Uint16() | unix.IFF_UP)
 	if err := unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, request); err != nil {
-		return fmt.Errorf("bring up %s: %w", name, err)
+		return fmt.Errorf("bring up %s: %w", d.name, err)
 	}
 	return nil
 }

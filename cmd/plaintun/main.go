@@ -47,7 +47,7 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("plaintun", flag.ContinueOnError)
-	name := flags.String("interface", "plain0", "`name` of the TUN device to create")
+	name := flags.String("interface", tun.DefaultName, "`name` of the TUN device to create")
 	mtu := flags.Int("mtu", defaultMTU, "largest packet, in `bytes`, that enters the tunnel")
 	var listen, peer netip.AddrPort
 	flags.TextVar(&listen, "listen", netip.AddrPort{}, "local `address:port` for tunnel traffic")
@@ -64,13 +64,16 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	defer conn.Close()
-	device, err := tun.Create(*name, *mtu, netip.Prefix{})
+	device, err := tun.Create(*name)
 	if err != nil {
 		return err
 	}
 	defer device.Close()
+	if err := device.BringUp(*mtu, netip.Prefix{}); err != nil {
+		return err
+	}
 
-	slog.Info("tunnel is up", "interface", *name, "listen", listen, "peer", peer, "mtu", *mtu)
+	slog.Info("tunnel is up", "interface", device.Name(), "listen", listen, "peer", peer, "mtu", *mtu)
 	return forward(ctx, device, conn, peer)
 }
 
