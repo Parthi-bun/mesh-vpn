@@ -75,12 +75,11 @@ func (p *path) silent(now time.Time) time.Duration { return now.Sub(p.lastAnswer
 // inDoubt reports whether a path that used to work may have stopped working.
 func (p *path) inDoubt(now time.Time) bool { return p.silent(now) >= doubtAfter }
 
-// question puts a path in doubt, or gives a candidate a new chance. Only the answers to later
-// pings count.
+// question puts a path in doubt. Only the answers to later pings count. The path doesn't get any more
+// time by that, or addresses from earlier networks would pile up while a peer moves around.
 func (p *path) question(now time.Time) {
-	p.lastAnswer = now
-	if p.proven {
-		p.lastAnswer = now.Add(-doubtAfter)
+	if inDoubt := now.Add(-doubtAfter); p.proven && p.lastAnswer.After(inDoubt) {
+		p.lastAnswer = inDoubt
 	}
 	p.nextPing = now
 	clear(p.pings)
@@ -286,6 +285,11 @@ func (p *peer) moved() {
 	defer p.mu.Unlock()
 	now := time.Now()
 	p.questionPaths(now)
+	for _, path := range p.paths {
+		if !path.proven {
+			path.lastAnswer = now // This candidate gets a new chance, because it may work from here.
+		}
+	}
 	p.lastHandshake, p.distrustUntil = time.Time{}, time.Time{} // These were about the old network.
 	if p.awake(now) {
 		p.searchNow(now)

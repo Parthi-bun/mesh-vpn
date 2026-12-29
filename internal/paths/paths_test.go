@@ -300,6 +300,25 @@ func TestMoveWithoutRelay(t *testing.T) {
 	})
 }
 
+// TestManyMoves has a host move so quickly that its addresses from earlier networks aren't given up
+// yet. They mustn't pile up on the other side, which pings all of them.
+func TestManyMoves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(portRestricted), n.join(portRestricted)
+		n.start(a, b)
+		talk(a, b, 10*time.Second)
+		for i := range 40 {
+			a.moveTo(portRestricted)
+			talk(a, b, 2*time.Second)
+			// Each move adds a private and a public address. After five seconds, they are gone.
+			if count := b.pathCount(a); count > 6 {
+				t.Fatalf("after %d moves, b looks after %d paths", i+1, count)
+			}
+		}
+	})
+}
+
 // TestIdle checks that nodes leave the network alone when there is nothing to say.
 func TestIdle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
