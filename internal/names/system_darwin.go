@@ -30,7 +30,7 @@ type scutil struct {
 }
 
 // register adds a setting that is meant for VPNs, and only applies to names in the domain.
-func register(interfaceName string, server netip.AddrPort) (io.Closer, error) {
+func register(interfaceName string, server netip.AddrPort) (registration, error) {
 	command := exec.Command("/usr/sbin/scutil")
 	// Ctrl-C in a terminal goes to all processes of a session. This one ends by itself.
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -53,5 +53,8 @@ func register(interfaceName string, server netip.AddrPort) (io.Closer, error) {
 	}
 	return s, nil
 }
+
+// setNames does nothing. On macOS, a network can't claim any domains.
+func (s *scutil) setNames([]string) error { return nil }
 
 func (s *scutil) Close() error { return errors.Join(s.input.Close(), s.command.Wait()) }

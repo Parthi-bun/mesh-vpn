@@ -7,9 +7,11 @@ package names
 import (
 	"errors"
 	"fmt"
-	"io"
+	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -22,14 +24,31 @@ const Domain = "mesh.internal"
 // makes them malformed.
 const maxQuerySize = 1500
 
-// Server answers questions about the members of a mesh. The zero value is ready to be started.
+// Server answers questions about the members, once it has been started.
 type Server struct {
+	log       *slog.Logger
 	addresses atomic.Pointer[map[string]netip.Addr] // By complete names. Nil at first.
 
-	conn         *net.UDPConn
-	answering    sync.WaitGroup
-	registration io.Closer
+	conn      *net.UDPConn
+	answering sync.WaitGroup
+
+	mu           sync.Mutex
+	registration registration // Nil if there is none.
+	registered   []string     // The complete names that the system knows about, in order.
 }
+
+// registration is a setting by which the system asks this server about the mesh.
+type registration interface {
+	// setNames tells the system the complete names of all members, if that matters to it.
+	setNames(names []string) error
+	Close() error
+}
+
+// errTooMany means that the system only accepts a part of the names.
+var errTooMany = errors.New("there are too many names")
+
+// NewServer returns a server that doesn't know any members yet.
+func NewServer(log *slog.Logger) *Server { return &Server{log: log} }
 
 // SetMembers replaces the members that the server knows, by their names without the domain. That
 // is possible at any time.
@@ -39,6 +58,29 @@ func (s *Server) SetMembers(members map[string]netip.Addr) {
 		addresses[name+"."+Domain] = address
 	}
 	s.addresses.Store(&addresses)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.registerNames()
+}
+
+// registerNames tells the system about the names, unless it knows them already. It expects mu to be
+// held.
+func (s *Server) registerNames() {
+	known := s.addresses.Load()
+	if s.registration == nil || known == nil {
+		return
+	}
+	names := slices.Sorted(maps.Keys(*known))
+	if slices.Equal(names, s.registered) {
+		return
+	}
+	err := s.registration.setNames(names)
+	if err == nil || errors.Is(err, errTooMany) { // Another attempt wouldn't help.
+		s.registered = names
+	}
+	if err != nil {
+		s.log.Warn("other networks could claim the names of some members", "error", err)
+	}
 }
 
 // Start has the system ask this server about the mesh, until Close is called or the process ends.
@@ -48,23 +90,31 @@ func (s *Server) Start(interfaceName string, own netip.Addr) error {
 	if err != nil {
 		return err
 	}
-	if s.registration, err = register(interfaceName, server); err != nil {
+	registration, err := register(interfaceName, server)
+	if err != nil {
 		return errors.Join(err, s.Close())
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.registration = registration
+	s.registerNames()
 	return nil
 }
 
 // Close undoes Start.
 func (s *Server) Close() error {
 	var errs []error
+	s.mu.Lock()
 	if s.registration != nil {
 		errs = append(errs, s.registration.Close())
 	}
+	s.registration, s.registered = nil, nil
+	s.mu.Unlock()
 	if s.conn != nil {
 		errs = append(errs, s.conn.Close())
 	}
 	s.answering.Wait()
-	s.registration, s.conn = nil, nil
+	s.conn = nil
 	return errors.Join(errs...)
 }
 

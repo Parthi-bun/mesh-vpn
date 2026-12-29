@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"log/slog"
 	"net"
 	"net/netip"
 	"slices"
@@ -17,7 +18,7 @@ var web = netip.MustParseAddr("10.90.0.3")
 // only this server.
 func newResolver(t *testing.T) (*Server, *net.Resolver) {
 	t.Helper()
-	server := new(Server)
+	server := NewServer(slog.New(slog.DiscardHandler))
 	address, err := server.listen(netip.MustParseAddr("127.0.0.1"))
 	if err != nil {
 		t.Fatal(err)
@@ -142,4 +143,56 @@ func FuzzAnswer(f *testing.F) {
 			t.Errorf("the answer is just %x", got)
 		}
 	})
+}
+
+// fakeSystem records the names that it is told.
+type fakeSystem struct {
+	names   []string
+	calls   int
+	failure error
+}
+
+func (f *fakeSystem) setNames(names []string) error {
+	f.names = names
+	f.calls++
+	return f.failure
+}
+
+func (f *fakeSystem) Close() error { return nil }
+
+func TestRegisteredNames(t *testing.T) {
+	server, _ := newResolver(t)
+	system := new(fakeSystem)
+	server.registration = system
+	busy := errors.New("the system is busy")
+	for _, step := range []struct {
+		name    string
+		members []string
+		failure error
+		calls   int
+	}{
+		{"at first", []string{"web", "laptop"}, nil, 1},
+		{"without a change", []string{"laptop", "web"}, nil, 1},
+		{"with a new name", []string{"laptop", "phone", "web"}, busy, 2},
+		{"after a failure", []string{"laptop", "phone", "web"}, nil, 3},
+		{"with too many names", []string{"laptop", "phone", "tablet", "web"}, errTooMany, 4},
+		{"after that", []string{"laptop", "phone", "tablet", "web"}, errTooMany, 4},
+	} {
+		members := make(map[string]netip.Addr)
+		for _, name := range step.members {
+			members[name] = web
+		}
+		system.failure = step.failure
+		server.SetMembers(members)
+		if system.calls != step.calls {
+			t.Errorf("%s: the system was told %d times, want %d", step.name, system.calls, step.calls)
+		}
+		var want []string
+		for _, name := range slices.Sorted(slices.Values(step.members)) {
+			want = append(want, name+".mesh.internal")
+		}
+		if !slices.Equal(system.names, want) {
+			t.Errorf("%s: the system knows %v, want %v", step.name, system.names, want)
+		}
+	}
 }

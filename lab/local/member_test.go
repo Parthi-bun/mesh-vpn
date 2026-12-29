@@ -21,6 +21,10 @@ func TestMember(t *testing.T) {
 		t.Errorf("this computer can't reach its own address: %v", err)
 	}
 	m.mustTransfer(t, 5<<20)
+	// On Linux, this needs a version of systemd that isn't too old. 249 can't do it, but 255 can.
+	if err := ping("mirror"); err != nil {
+		t.Errorf("the short name doesn't work: %v", err)
+	}
 	status, err := m.ctl("status")
 	if err != nil {
 		t.Fatal(err)

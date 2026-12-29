@@ -189,7 +189,7 @@ It asks for the join key. Later, the same command starts the VPN again.
 bin/meshctl admin policy policy.json
 ```
 
-Now every program can reach the other nodes by name, for example with `ssh web.mesh.internal`. On most systems, `ssh web` is enough. `sudo bin/meshctl status` lists the nodes and whether packets to them take a direct path or the relay. `sudo bin/meshctl ping web` checks the connection to one, and `sudo bin/meshctl down` stops the VPN. The next `up` needs no key. If a laptop is stolen, `bin/meshctl admin revoke laptop` cuts it off.
+Now you can reach the other nodes by name in all programs that ask the system for it, for example with `ssh web.mesh.internal`. On most systems, `ssh web` is enough. `sudo bin/meshctl status` lists the nodes and whether packets to them take a direct path or the relay. `sudo bin/meshctl ping web` checks the connection to one, and `sudo bin/meshctl down` stops the VPN. The next `up` needs no key. If a laptop is stolen, `bin/meshctl admin revoke laptop` cuts it off.
 
 The `POST-QUANTUM` column in `meshctl status` shows the mode for each peer.
 

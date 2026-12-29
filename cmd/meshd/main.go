@@ -78,7 +78,7 @@ func run(ctx context.Context, args []string) error {
 	if *statusDir != "" {
 		return errors.New("-status-dir requires -config")
 	}
-	members := new(names.Server)
+	members := names.NewServer(log)
 	return node.Run(ctx, node.Config{
 		Dir:        *state,
 		MTU:        *mtu,
