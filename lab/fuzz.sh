@@ -24,6 +24,7 @@ readonly targets=(
 	filter:FuzzIncoming
 	node:FuzzUpdate
 	packet:FuzzParse
+	pq:FuzzMessages
 	probe:FuzzUnmarshal
 	relay:FuzzDecode
 	replay:FuzzAgainstReference

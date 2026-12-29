@@ -59,6 +59,9 @@ func TestHandshake(t *testing.T) {
 			if aliceKeys.Send != bobKeys.Receive || aliceKeys.Receive != bobKeys.Send {
 				t.Error("the two sides derived different keys")
 			}
+			if aliceKeys.Transcript != bobKeys.Transcript || aliceKeys.Transcript == ([KeySize]byte{}) {
+				t.Error("the handshake has no common transcript hash")
+			}
 			if aliceKeys.Send == aliceKeys.Receive {
 				t.Error("both directions use the same key")
 			}
@@ -86,10 +89,10 @@ func TestHandshakesAreIndependent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if seen[keys.Send] || seen[keys.Receive] {
+		if seen[keys.Send] || seen[keys.Receive] || seen[keys.Transcript] {
 			t.Fatal("a key was derived twice")
 		}
-		seen[keys.Send], seen[keys.Receive] = true, true
+		seen[keys.Send], seen[keys.Receive], seen[keys.Transcript] = true, true, true
 	}
 }
 

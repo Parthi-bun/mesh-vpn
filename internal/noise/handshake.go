@@ -28,6 +28,9 @@ import (
 type SessionKeys struct {
 	Send    [KeySize]byte
 	Receive [KeySize]byte
+	// Transcript is the final Noise handshake hash. Both ends use it to bind
+	// an exchange inside the tunnel to this particular session.
+	Transcript [KeySize]byte
 }
 
 // Initiator is a handshake that this node started and that waits for a response.
@@ -92,7 +95,7 @@ func (h *Initiator) Finish(message *wire.Response) (SessionKeys, error) {
 		return SessionKeys{}, err
 	}
 	send, receive := state.split()
-	return SessionKeys{Send: send, Receive: receive}, nil
+	return SessionKeys{Send: send, Receive: receive, Transcript: state.transcript}, nil
 }
 
 // Responder is a handshake that another node started. Its initiation has been
@@ -177,7 +180,7 @@ func (h *Responder) Respond(psk PresharedKey, sender uint32) (*wire.Response, Se
 	copy(message.EncryptedEmpty[:], state.seal(key, nil))
 
 	receive, send := state.split()
-	return message, SessionKeys{Send: send, Receive: receive}, nil
+	return message, SessionKeys{Send: send, Receive: receive, Transcript: state.transcript}, nil
 }
 
 func generateEphemeral() (*ecdh.PrivateKey, error) {
