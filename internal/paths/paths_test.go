@@ -446,12 +446,18 @@ func TestPingRate(t *testing.T) {
 		if count := pings.Swap(0); count < 5 || count > 11 {
 			t.Errorf("a has sent %d pings in a second", count)
 		}
-		for range 1000 {
-			b.sendRelayed(a.key, b.probesTo(a).Seal(probe.Offer{Addresses: []netip.AddrPort{netip.AddrPortFrom(b.public, hostPort)}}))
-			time.Sleep(time.Millisecond)
-		}
-		if count := pings.Load(); count > 11 {
-			t.Errorf("a hostile peer made a send %d pings in a second", count)
+		for _, moves := range []bool{false, true} {
+			offer := probe.Offer{Network: b.currentNetwork(), Addresses: []netip.AddrPort{netip.AddrPortFrom(b.public, hostPort)}}
+			for range 1000 {
+				if moves {
+					offer.Network++
+				}
+				b.sendRelayed(a.key, b.probesTo(a).Seal(offer))
+				time.Sleep(time.Millisecond)
+			}
+			if count := pings.Swap(0); count > 12 {
+				t.Errorf("a hostile peer made a send %d pings in a second (moves=%t)", count, moves)
+			}
 		}
 	})
 }

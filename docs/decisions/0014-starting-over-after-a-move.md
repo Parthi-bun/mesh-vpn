@@ -8,7 +8,7 @@
 2. No path can be relied on any more. Packets still take the direct one, which may have survived, but also the relay.
 3. If the computer was asleep, sessions that are too old by now are deleted, and unanswered handshakes start over.
 4. The node opens new connections to the server and the relay, and asks for its external address again.
-5. Once the relay is there, the peers get the new list of addresses. It contains a number that grows with every move. So they know that the path they are using leads to the old network, and send their packets through the relay as well.
+5. Once the relay is there, the peers get the new list of addresses. It contains a number that grows with every move. So they know that the path they are using leads to the old network, and send their packets through the relay as well. They believe in one move per second at most, so that a hostile member can't keep them busy with this.
 6. Both sides ping each other's addresses, as they did at the beginning, until a direct path works.
 
 **Considered**

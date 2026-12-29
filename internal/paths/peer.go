@@ -45,8 +45,11 @@ const (
 	minOfferInterval = 5 * time.Second
 	maxOfferInterval = time.Minute
 
-	// maxPaths keeps a hostile member from having this node ping half the internet.
-	maxPaths = 2 * probe.MaxAddresses
+	// maxPaths keeps a hostile member from having this node ping half the internet, and
+	// minMoveInterval from having it start over all the time. Nobody can join another network any
+	// faster.
+	maxPaths        = 2 * probe.MaxAddresses
+	minMoveInterval = time.Second
 
 	// latencyWeight is how much of the old latency remains with every new measurement.
 	latencyWeight = 0.75
@@ -108,6 +111,7 @@ type peer struct {
 	last    netip.AddrPort // The last path that was proven. It may be from before a restart.
 	heard   netip.AddrPort // Where the last ping came from. Nothing is proven about it.
 	network probe.Network  // The one that the peer is in, or zero if it hasn't said so yet.
+	movedAt time.Time      // When the peer has last got into another network.
 	since   time.Time      // When the search for a direct path began.
 	search  time.Duration  // How long it took.
 
@@ -317,6 +321,10 @@ func (p *peer) noteNetwork(network probe.Network, now time.Time) {
 		return // Also if this message is older than others, and was slow.
 	}
 	if p.network != 0 {
+		if now.Sub(p.movedAt) < minMoveInterval {
+			return // If it is true, the next message will say so again.
+		}
+		p.movedAt = now
 		p.log.Info("peer is in another network now")
 		p.questionPaths(now)
 	}
