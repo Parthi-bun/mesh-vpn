@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -31,7 +32,11 @@ const (
 )
 
 func stateFlag(flags *flag.FlagSet) *string {
-	return flags.String("state", "/var/lib/meshvpn", "`directory` with the state of this node")
+	dir := "/var/lib/meshvpn"
+	if runtime.GOOS == "darwin" {
+		dir = "/var/db/meshvpn"
+	}
+	return flags.String("state", dir, "`directory` with the state of this node")
 }
 
 func up(ctx context.Context, args []string) error {

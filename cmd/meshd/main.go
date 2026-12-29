@@ -11,6 +11,8 @@
 //
 //	meshd -config mesh0.conf &
 //	ip address add 10.0.0.1/24 dev mesh0
+//
+// On macOS, interfaces have names like utun7. The log shows which one it is.
 package main
 
 import (
