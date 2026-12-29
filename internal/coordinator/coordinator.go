@@ -6,6 +6,7 @@
 package coordinator
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -320,6 +321,7 @@ func (c *Coordinator) watch(w http.ResponseWriter, r *http.Request) error {
 	heartbeat := time.NewTicker(control.HeartbeatInterval)
 	defer heartbeat.Stop()
 	updates := pace.Pacer{Burst: updateBurst, Interval: updateInterval}
+	var known []byte // What the node has been told last.
 	for {
 		if err := updates.Wait(ctx); err != nil {
 			return nil // The node is gone, or has connected again.
@@ -335,6 +337,11 @@ func (c *Coordinator) watch(w http.ResponseWriter, r *http.Request) error {
 		line, err := json.Marshal(network)
 		if err != nil {
 			return err
+		}
+		if bytes.Equal(line, known) {
+			line = nil // The last update already included the change. This makes it a heartbeat.
+		} else {
+			known = line
 		}
 		for current := true; current; {
 			if err := send(line); err != nil {

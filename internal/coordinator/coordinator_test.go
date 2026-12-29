@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -130,14 +131,22 @@ func (s *server) mustJoin(name, address string) node {
 }
 
 // watch returns the updates that a node gets, and a function that disconnects it and
-// returns the reason why watching ended. The updates are closed at that point.
+// returns the reason why watching ended. The updates are closed at that point. None of them may
+// say the same as the one before.
 func (s *server) watch(n node) (<-chan control.Network, func() error) {
 	ctx, cancel := context.WithCancel(s.Context())
 	s.Cleanup(cancel)
 	updates, done := make(chan control.Network, 100), make(chan error, 1)
 	client := s.client
 	go func() {
-		done <- client.Watch(ctx, n.token, func(network control.Network) { updates <- network })
+		var last control.Network
+		done <- client.Watch(ctx, n.token, func(network control.Network) {
+			if reflect.DeepEqual(network, last) {
+				s.Errorf("the server has sent the same update twice: %q", s.describe(network))
+			}
+			last = network
+			updates <- network
+		})
 		close(updates)
 	}()
 	return updates, func() error { cancel(); return <-done }
