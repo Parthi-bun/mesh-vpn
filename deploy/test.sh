@@ -10,7 +10,8 @@ go build -o "$files/" ./cmd/meshctl
 
 admin() { "$files/meshctl" admin "$1" -file "$files/admin.json" "${@:2}"; }
 
-set_up() { deploy/server.sh "$(id -un)@localhost" "$key" 127.0.0.1:443; }
+# On some of GitHub's computers, port 443 is taken. Like that one, this port needs a permission.
+set_up() { deploy/server.sh "$(id -un)@localhost" "$key" 127.0.0.1:444; }
 
 # connected waits until meshd has found the server and the relay.
 connected() {
