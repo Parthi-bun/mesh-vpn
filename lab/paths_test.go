@@ -4,6 +4,7 @@ package lab
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -140,8 +141,13 @@ func (c *conversation) end(t *testing.T, limit time.Duration) {
 	}
 }
 
-// maxMovePause is how long a conversation may pause when one side moves to another network.
-const maxMovePause = 3 * time.Second
+// When one side of a conversation moves to another network, nine out of ten pauses have to be shorter
+// than usualMovePause. TCP repeats a lost packet after about 0.3 seconds, and again after 0.8. So this
+// means that the first repetition gets through.
+const (
+	usualMovePause = 700 * time.Millisecond
+	maxMovePause   = 3 * time.Second
+)
 
 // TestMove takes a laptop from its network at home to another one and back during a conversation,
 // as when somebody leaves the house and goes on with a phone's hotspot. The connection to the
@@ -187,6 +193,11 @@ func TestMove(t *testing.T) {
 			path = "direct"
 		}
 		there, back := pauses[i].there, pauses[i].back
+		all := slices.Concat(there, back)
+		long := slices.DeleteFunc(slices.Clone(all), func(pause time.Duration) bool { return pause <= usualMovePause })
+		if len(long)*10 > len(all) {
+			t.Errorf("%s: %d of %d pauses are longer than %v: %v", destination.access, len(long), len(all), usualMovePause, long)
+		}
 		fmt.Fprintf(&table, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", title(destination.access), path,
 			measure.Percentile(there, 50), measure.Percentile(there, 95), measure.Percentile(there, 100),
 			measure.Percentile(back, 50), measure.Percentile(back, 95), measure.Percentile(back, 100))
@@ -198,11 +209,10 @@ func TestMove(t *testing.T) {
 }
 
 // move takes a member to another network during a conversation with its peer, and returns how long
-// the conversation paused. The peer has to notice where it is now.
+// the longest pause was. The peer has to notice where the member is now.
 func (c *conversation) move(t *testing.T, m *member, network *netlab.Network, peer *member, direct bool) time.Duration {
 	t.Helper()
 	m.MoveTo(t, network)
-	m.Impair(t, "delay", accessDelay.String())
 	netlab.Eventually(t, 10*time.Second, func() error {
 		there, back := m.peer(t, peer).Direct, peer.peer(t, m).Direct
 		if there.IsValid() != direct || back.IsValid() != direct {
@@ -213,6 +223,7 @@ func (c *conversation) move(t *testing.T, m *member, network *netlab.Network, pe
 		}
 		return nil
 	})
+	time.Sleep(time.Second) // A pause can also come after everything looks fine.
 	pause := c.pause(t)
 	if pause > maxMovePause {
 		t.Errorf("until %s, the conversation paused for %v, want at most %v", time.Now().Format(time.TimeOnly), pause, maxMovePause)

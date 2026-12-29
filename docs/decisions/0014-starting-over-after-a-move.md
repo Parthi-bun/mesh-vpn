@@ -25,10 +25,11 @@ Go's clock stands still while a computer sleeps, on Linux as well as on macOS, a
 
 **Consequences**
 
-- In the lab, a TCP connection pauses for about 0.25 seconds when one side moves, and in 160 moves it was never more than 0.46. With this design, 0.2 seconds are the minimum: three round trips of 40 ms until the relay is connected (TCP, TLS and the request), and one of 80 ms through the relay to the peer.
+- In the lab, a TCP connection pauses for about 0.25 seconds when one side moves, and in 1200 moves it was never more than 0.42. If the old path is dead, 0.2 seconds are the minimum with this design: three round trips of 40 ms until the relay is connected (TCP, TLS and the request), and one of 80 ms through the relay to the peer.
+- If the first packet to the server gets lost after the move, the pause is longer than a second, because TCP waits that long before it repeats it.
 - A real computer needs additional time to join a Wi-Fi network and to get an address there. Until then, nobody can do anything.
 - If the computer gets the same address in the other network within ten milliseconds, nobody notices the move. Then it takes a few seconds, as before.
 - The way to the internet is what counts. In a network that has no such way, but leads to the server, a move is noticed late.
 - The number is based on the time, so that it also grows when a node restarts. A peer can therefore tell when a computer has moved, which its new address would reveal anyway.
 - Pings have a new format. Nodes with an earlier version ignore them, and can only be reached through the relay until they are updated.
-- Moves are tested in the lab with real networks, and on a Mac. Sleep is only tested with a simulated clock, because no test can send a rented computer to sleep and wake it up again.
+- Moves are tested in the lab, with real packets in simulated networks, and on a Mac. Sleep is only tested with a simulated clock, because no test can send a rented computer to sleep and wake it up again.

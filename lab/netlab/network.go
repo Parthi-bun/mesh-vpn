@@ -25,9 +25,10 @@ type Network struct {
 // Host is a machine in a namespace of its own, attached to a network.
 type Host struct {
 	*Namespace
-	IP      netip.Addr // Its first address in the network.
-	network *Network
-	port    string // The switch port that it is plugged into.
+	IP         netip.Addr // Its first address in the network.
+	network    *Network
+	port       string   // The switch port that it is plugged into.
+	impairment []string // The options of the last call of Impair.
 }
 
 // NewInternet creates a network of public addresses, without routers in between.
@@ -52,7 +53,7 @@ func (n *Network) Host(t *testing.T) *Host {
 }
 
 // MoveTo unplugs the host and plugs it into another network, where it gets a new address. That
-// may be the same as before, but whatever Impair did is gone.
+// may be the same as before. The new link is as bad as the old one.
 func (h *Host) MoveTo(t *testing.T, n *Network) {
 	t.Helper()
 	h.Run(t, "ip", "link", "delete", wan)
@@ -64,6 +65,9 @@ func (h *Host) plugInto(t *testing.T, n *Network) {
 	h.network, h.port = n, Name()
 	Connect(t, h.Namespace, wan, n.ns, h.port)
 	n.ns.Run(t, "ip", "link", "set", h.port, "master", lan)
+	if h.impairment != nil {
+		h.Impair(t, h.impairment...) // Now, because it would lose what the host sends at that moment.
+	}
 	h.IP = h.AddIP(t)
 	if n.gateway.IsValid() {
 		h.Run(t, "ip", "route", "add", "default", "via", n.gateway.String())
@@ -112,6 +116,7 @@ func (n *Network) next(t *testing.T) netip.Addr {
 // previous options.
 func (h *Host) Impair(t *testing.T, options ...string) {
 	t.Helper()
+	h.impairment = options
 	h.Netem(t, wan, options...)
 	h.network.ns.Netem(t, h.port, options...)
 }
