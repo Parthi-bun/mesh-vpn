@@ -1,10 +1,10 @@
 # 10. A packet filter that checks every packet
 
-**Decision:** Each node checks every packet that comes out of a tunnel against the rules of the mesh. Whatever no rule allows is dropped. To let answers through, the filter remembers which flows this node has started. In all other flows, this node can only send while a rule allows them, so a peer doesn't get the rest of a stream after its permission is gone. A small set of `nftables` rules makes sure that packets for the mesh address can't arrive in any other way.
+**Decision:** Each node checks every packet that comes out of a tunnel against the rules of the mesh. Whatever no rule allows is dropped. To let answers through, the filter remembers which flows this node has started. In all other flows, this node can only send while a rule allows them, so a peer doesn't get the rest of a stream after its permission is gone. A few rules in the system's own firewall make sure that packets for the mesh address can't arrive in any other way.
 
 **Considered**
 
-- *Generating firewall rules from the policy.* The kernel's filter is fast and well tested. But it would check only the first packet of a connection, unless its record of connections is searched and cleared at every change. It would also have to coexist with the user's own firewall, and it wouldn't work on macOS.
+- *Generating firewall rules from the policy.* The kernel's filter is fast and well tested. But it would check only the first packet of a connection, unless its record of connections is searched and cleared at every change. It would also have to coexist with the user's own firewall, and macOS has a completely different one.
 - *Checking only the first packet of a connection.* This is what firewalls usually do. A withdrawn permission would then have no effect on connections that are already open.
 
 **Consequences**
@@ -16,4 +16,4 @@
 - TCP connections that this node has started don't survive its restart, unless the other side has permission as well. The filter could assume that whatever it finds is its own. But then a restart would revive connections whose permission had been withdrawn.
 - Protocols without ports, such as GRE, count as a single flow. Once this node sends something with such a protocol to a peer, everything that the peer sends with it is an answer.
 - Later fragments of a packet contain no ports. They are accepted for five seconds after a first one that was. Without this condition, a member with no permission at all could fill the memory in which Linux collects fragments. A fragment that overtakes the first is lost, and the packet with it.
-- Linux accepts packets for any of its addresses on any interface. A computer on the same Wi-Fi could therefore reach the mesh address of a node directly. A test showed that it works, and so `meshd` adds the `nftables` rules, and doesn't start without them. Reloading the system's own firewall often deletes them, so it puts them back every ten seconds. Only one program at a time can protect an address. Otherwise a second one that fails to start would take the rules of the first with it.
+- Linux accepts packets for any of its addresses on any interface. A computer on the same Wi-Fi could therefore reach the mesh address of a node directly. A test showed that it works, and so `meshd` adds the `nftables` rules, and doesn't start without them. Reloading the system's own firewall often deletes them, so it puts them back every ten seconds. Only one program at a time can protect an address. Otherwise a second one that fails to start would take the rules of the first with it. [Record 13](0013-macos-with-its-own-commands.md) describes the rules on macOS.

@@ -14,3 +14,4 @@ Each file covers one choice that shapes the code: what was chosen, what else was
 10. [A packet filter that checks every packet](0010-packet-filter.md)
 11. [Relay first, then a direct path](0011-relay-first.md)
 12. [Two handshakes for a mesh tunnel](0012-two-handshakes.md)
+13. [macOS with its own commands](0013-macos-with-its-own-commands.md)

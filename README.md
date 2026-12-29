@@ -7,6 +7,7 @@ A VPN written in Go that connects computers directly with each other, even if bo
 | Part | State |
 |---|---|
 | Linux lab and CI | Done |
+| Nodes on Linux and macOS, both tested in CI | Done |
 | Unencrypted tunnel, to show the data path | Done |
 | WireGuard protocol, tested against the kernel's implementation and `wireguard-go` | Done |
 | NAT lab with seven kinds of internet access, and a probe that recognises them | Done |
@@ -41,7 +42,7 @@ Everything else goes through the relay. CI builds these networks with real packe
 
 ## Development
 
-The VPN and its tests need Linux. On macOS, `lab/vm.sh` manages a small virtual machine using [Lima](https://lima-vm.io) (`brew install lima`):
+Most tests of the whole VPN need Linux. On macOS, `lab/vm.sh` manages a small virtual machine using [Lima](https://lima-vm.io) (`brew install lima`):
 
 ```bash
 lab/vm.sh up
@@ -61,6 +62,12 @@ Unit tests also run directly on macOS:
 
 ```bash
 go test -race ./...
+```
+
+The following test is only for a Mac. For half a minute, it makes the Mac a member of a small mesh. It checks that connections work, that a computer on the same network can't get in, and that nothing is left after a crash. It asks for your password, because this needs root. Don't run it while the Mac shares its internet connection, which the test would interrupt.
+
+```bash
+lab/macos/run.sh
 ```
 
 The lab tests run `meshd` against the Linux kernel's WireGuard and `wireguard-go`, in both roles, over IPv4 and IPv6, with and without a preshared key. They also cover floods, roaming, wrong keys and rekeying on a lossy network:
@@ -109,7 +116,7 @@ lab/fuzz.sh 1m
 
 ## Using it
 
-Nodes need Linux, root and the `nft` command, which most distributions include. This builds all programs into `bin`:
+Nodes run on Linux and macOS, as root. On Linux, they also need the `nft` command, which most distributions include. This builds all programs into `bin`:
 
 ```bash
 go build -o bin/ ./cmd/...
@@ -117,7 +124,7 @@ go build -o bin/ ./cmd/...
 
 ### A mesh
 
-**1. Create the mesh** on your own computer, which can also be a Mac. This prints a public key. The private one stays in a file there, and controls the mesh.
+**1. Create the mesh** on your own computer. This prints a public key. The private one stays in a file there, and controls the mesh.
 
 ```bash
 bin/meshctl admin init
@@ -205,6 +212,13 @@ Then give the device its address inside the tunnel, from another terminal:
 sudo ip address add 10.0.0.1/24 dev mesh0
 ```
 
+macOS only allows names like `utun7`, and needs two commands for this:
+
+```bash
+sudo ifconfig utun7 inet 10.0.0.1/24 10.0.0.1
+sudo route -n add -inet 10.0.0.0/24 -interface utun7
+```
+
 The other side can run `meshd` or any other WireGuard implementation. To inspect a standalone tunnel, add `-status-dir /run/meshvpn/mesh0` when starting `meshd` and run `sudo bin/meshctl status -state /run/meshvpn/mesh0`. This optional, private socket is read-only. A configured static preshared key still shows `no` because this mode doesn't run the ML-KEM exchange.
 
 ### What kind of NAT am I behind?
@@ -221,7 +235,7 @@ It reports how the NAT assigns ports, whose packets it accepts, and which privat
 
 - The mesh is IPv4 only. The tunnels between nodes can use IPv6.
 - There is one relay, in the coordination server. Far away from it, relayed connections are slow.
-- Nodes don't start by themselves after a reboot. Run `meshctl up`, or have a service manager run `meshd -state /var/lib/meshvpn`.
+- Nodes don't start by themselves after a reboot. Run `meshctl up`, or have a service manager run `meshd -state /var/lib/meshvpn`. On macOS, the directory is `/var/db/meshvpn`.
 - Clocks have to be roughly right, and must not go back. Peers ignore handshakes that seem to be older than the last one, as WireGuard always does.
 - On a computer with several addresses, packets leave from the one that the routing table prefers, even if the peer has called another.
 - In the configuration of a single tunnel, endpoints must be IP addresses, not host names, and `FwMark` isn't supported. There is no equivalent of `wg-quick`: you assign addresses and routes yourself. Routing all traffic through the tunnel (`0.0.0.0/0`) needs a separate route to the peer's endpoint, or the encrypted packets would enter the tunnel again.
@@ -254,7 +268,7 @@ It reports how the NAT assigns ports, whose packets it accepts, and which privat
 | `internal/tun` | Virtual network interfaces |
 | `cmd/natprobe`, `internal/natprobe` | Recognises the kind of NAT that a machine is behind |
 | `internal/stun` | The messages that tell a node its public address |
-| `lab` | Integration tests in Linux network namespaces |
+| `lab` | Integration tests in Linux network namespaces, and on a Mac |
 
 [docs/decisions](docs/decisions/README.md) explains the choices behind the design.
 
