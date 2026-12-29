@@ -31,6 +31,9 @@ const (
 	readTimeout = 15 * time.Second
 	// writeTimeout is how long a node may take to receive an update.
 	writeTimeout = 15 * time.Second
+	// maxLargePolicies is how many large policies the server receives at the same time. Only the
+	// administrator can sign one, but everybody can send something that looks like it.
+	maxLargePolicies = 4
 
 	// A node gets this many updates at once, and then one per interval, which includes all
 	// changes in the meantime. Every update contains the whole mesh, and any member can cause
@@ -45,6 +48,8 @@ type Coordinator struct {
 	store *store
 	relay *relay.Server
 	log   *slog.Logger
+
+	largePolicies chan struct{} // Contains an element for each one that is being received.
 
 	// changed says that there is something new to tell nodes, and removed that some of them may
 	// not be members any more.
@@ -89,13 +94,14 @@ func Open(ctx context.Context, path string, admin signed.PublicKey, log *slog.Lo
 		return nil, err
 	}
 	return &Coordinator{
-		admin:   admin,
-		store:   store,
-		relay:   relay.NewServer(log),
-		log:     log,
-		online:  make(map[membership.ID]*watcher),
-		changed: newEvent(),
-		removed: newEvent(),
+		admin:         admin,
+		store:         store,
+		relay:         relay.NewServer(log),
+		log:           log,
+		largePolicies: make(chan struct{}, maxLargePolicies),
+		online:        make(map[membership.ID]*watcher),
+		changed:       newEvent(),
+		removed:       newEvent(),
 	}, nil
 }
 
@@ -124,7 +130,11 @@ func (c *Coordinator) Handler(own control.Fingerprint) http.Handler {
 	}
 	// These limits also apply to requests that the server doesn't know.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, control.MaxRequestSize)
+		limit := int64(control.MaxRequestSize)
+		if r.URL.Path == control.PolicyPath {
+			limit = control.MaxPolicySize
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(readTimeout)); err != nil {
 			c.refuse(w, r, err)
 			return
@@ -207,6 +217,14 @@ func (c *Coordinator) addInvite(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (c *Coordinator) setPolicy(w http.ResponseWriter, r *http.Request) error {
+	if r.ContentLength < 0 || r.ContentLength > control.MaxRequestSize {
+		select {
+		case c.largePolicies <- struct{}{}:
+			defer func() { <-c.largePolicies }()
+		default:
+			return &control.Error{Status: http.StatusServiceUnavailable, Message: "the server is busy: try again in a moment"}
+		}
+	}
 	var document signed.Document
 	if err := signed.Decode(r.Body, &document); err != nil {
 		return badRequest(err)

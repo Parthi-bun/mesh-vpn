@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -473,10 +475,44 @@ func TestSlowRequests(t *testing.T) {
 	}
 }
 
-func TestLargeRequest(t *testing.T) {
+func TestLargeRequests(t *testing.T) {
 	s := start(t)
 	err := s.client.AddInvite(t.Context(), signed.Document{Payload: make([]byte, control.MaxRequestSize)})
-	s.expectRefusal("a request that is too large", err, http.StatusBadRequest)
+	s.expectRefusal("an invite that is too large", err, http.StatusBadRequest)
+	err = s.client.SetPolicy(t.Context(), signed.Document{Payload: make([]byte, control.MaxPolicySize)})
+	s.expectRefusal("a policy that is too large", err, http.StatusBadRequest)
+
+	manyRevocations := policy.Policy{Version: 1, Revoked: make([]membership.ID, 1000)}
+	if err := s.setPolicy(manyRevocations); err != nil {
+		t.Errorf("a policy with many revocations: %v", err)
+	}
+}
+
+// TestManyLargeRequests has strangers send policies very slowly. The administrator must still be
+// able to send a normal one.
+func TestManyLargeRequests(t *testing.T) {
+	s := start(t)
+	for range maxLargePolicies {
+		conn, err := tls.Dial("tcp", s.address.Host, &tls.Config{InsecureSkipVerify: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: mesh\r\nContent-Length: %d\r\n\r\n{", control.PolicyPath, control.MaxPolicySize)
+	}
+	large := signed.Document{Payload: make([]byte, control.MaxRequestSize)}
+	isBusy := func() bool {
+		refusal, ok := errors.AsType[*control.Error](s.client.SetPolicy(t.Context(), large))
+		return ok && refusal.Status == http.StatusServiceUnavailable
+	}
+	for start := time.Now(); !isBusy(); time.Sleep(10 * time.Millisecond) {
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("the server still receives large requests")
+		}
+	}
+	if err := s.setPolicy(policy.Policy{Version: 1}); err != nil {
+		t.Errorf("a normal policy: %v", err)
+	}
 }
 
 func TestPolicyOnlyMovesForward(t *testing.T) {

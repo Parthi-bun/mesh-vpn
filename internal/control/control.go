@@ -37,8 +37,10 @@ const (
 	// that both sides notice when the connection is gone.
 	HeartbeatInterval = 20 * time.Second
 
-	// MaxRequestSize is more than any request needs.
-	MaxRequestSize = 1 << 20
+	// MaxRequestSize is more than any request needs, except for a policy with many rules or
+	// many revoked members.
+	MaxRequestSize = 16 << 10
+	MaxPolicySize  = 1 << 20
 )
 
 // Token is a secret by which the server recognises a node. The node picks it when it joins.

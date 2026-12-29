@@ -35,6 +35,7 @@ func (c *Coordinator) Serve(ctx context.Context, listener net.Listener, certific
 		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certificate}},
 		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){}, // No HTTP/2: nodes don't use it.
 		ReadHeaderTimeout: readTimeout,
+		MaxHeaderBytes:    control.MaxRequestSize,
 		IdleTimeout:       idleTimeout,
 		// These are about clients that misbehave or go away.
 		ErrorLog: slog.NewLogLogger(c.log.Handler(), slog.LevelDebug),

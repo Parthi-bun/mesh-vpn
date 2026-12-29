@@ -10,6 +10,10 @@ EnvironmentFile=/etc/default/mesh-control
 ExecStart=/usr/local/bin/mesh-control -admin ${ADMIN} -host ${HOST} -data /var/lib/mesh-control
 Restart=always
 RestartSec=2
+# Strangers can open connections, but they must not use up everything that this computer has. Each
+# member needs two.
+LimitNOFILE=4096
+MemoryMax=75%
 
 # It belongs to a user that only exists while it runs, and can only change its own directory.
 DynamicUser=yes
