@@ -5,6 +5,7 @@ package lab
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -62,8 +63,10 @@ func TestSameCarrier(t *testing.T) {
 type conversation struct {
 	stop   chan struct{}
 	result chan error
-	// longest is the longest time between a question and its answer. Read it after end.
-	longest time.Duration
+
+	mu      sync.Mutex
+	answers int
+	longest time.Duration // Between a question and its answer, since the last call of pause.
 }
 
 func (h *headquarters) startConversation(t *testing.T, a, b *member) *conversation {
@@ -85,10 +88,41 @@ func (h *headquarters) startConversation(t *testing.T, a, b *member) *conversati
 				c.result <- err
 				return
 			}
-			c.longest = max(c.longest, time.Since(start))
+			c.answered(time.Since(start))
 		}
 	}()
 	return c
+}
+
+func (c *conversation) answered(after time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.answers++
+	c.longest = max(c.longest, after)
+}
+
+func (c *conversation) answerCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.answers
+}
+
+// pause returns how long the longest pause was since the last call. If there is one right now, it
+// waits until that is over.
+func (c *conversation) pause(t *testing.T) time.Duration {
+	t.Helper()
+	before := c.answerCount()
+	netlab.Eventually(t, 30*time.Second, func() error {
+		if c.answerCount() < before+2 { // The second question came after this call.
+			return fmt.Errorf("the conversation is stuck after %d answers", before)
+		}
+		return nil
+	})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	longest := c.longest
+	c.longest = 0
+	return longest
 }
 
 // end requires that the connection has survived, without a pause longer than the limit.
@@ -103,6 +137,86 @@ func (c *conversation) end(t *testing.T, limit time.Duration) {
 	if c.longest > limit {
 		t.Errorf("a pause of %v, want at most %v", c.longest, limit)
 	}
+}
+
+// maxMovePause is how long a conversation may pause when one side moves to another network.
+const maxMovePause = 3 * time.Second
+
+// TestMove takes a laptop from its network at home to another one and back during a conversation,
+// as when somebody leaves the house and goes on with a phone's hotspot. The connection to the
+// relay is gone each time, and so is the direct path.
+func TestMove(t *testing.T) {
+	destinations := []struct {
+		access netlab.Access
+		direct bool // Whether a direct path to a member behind an ordinary router exists there.
+	}{
+		{netlab.Public, true}, {netlab.PortRestricted, true}, {netlab.Symmetric, false}, {netlab.UDPBlocked, false},
+	}
+	pauses := make([]struct{ there, back []time.Duration }, len(destinations))
+	t.Run("to", func(t *testing.T) {
+		for i, destination := range destinations {
+			t.Run(string(destination.access), func(t *testing.T) {
+				t.Parallel()
+				h := newHeadquarters(t)
+				home, away := h.internet.Behind(t, netlab.PortRestricted), h.internet.Behind(t, destination.access)
+				laptop := h.joinFrom(t, home.Host(t), "laptop")
+				web := h.joinFrom(t, h.internet.Join(t, netlab.PortRestricted), "web")
+				for _, computer := range []*netlab.Host{h.Host, laptop.Host, web.Host} {
+					computer.Impair(t, "delay", accessDelay.String())
+				}
+				c := h.startConversation(t, laptop, web)
+				laptop.mustConnectDirectly(t, web, 5*time.Second)
+				c.pause(t) // Whatever happened before doesn't count.
+				for range *rounds {
+					there := c.move(t, laptop, away, web, destination.direct)
+					back := c.move(t, laptop, home, web, true)
+					pauses[i].there = append(pauses[i].there, there)
+					pauses[i].back = append(pauses[i].back, back)
+				}
+				c.end(t, maxMovePause)
+			})
+		}
+	})
+
+	var table strings.Builder
+	table.WriteString("| From home to | Path | Pause: median | 95% | Longest | And back: median | 95% | Longest |\n|" + strings.Repeat("---|", 8) + "\n")
+	for i, destination := range destinations {
+		path := "relay"
+		if destination.direct {
+			path = "direct"
+		}
+		there, back := pauses[i].there, pauses[i].back
+		fmt.Fprintf(&table, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", title(destination.access), path,
+			percentile(there, 50), percentile(there, 95), percentile(there, 100),
+			percentile(back, 50), percentile(back, 95), percentile(back, 100))
+	}
+	t.Logf("\n%s", &table)
+	if *report != "" {
+		appendTo(t, *report, fmt.Sprintf("## How long does a TCP connection stand still when a laptop moves?\n\n%d moves of each kind:\n\n%s", *rounds, &table))
+	}
+}
+
+// move takes a member to another network during a conversation with its peer, and returns how long
+// the conversation paused. The peer has to notice where it is now.
+func (c *conversation) move(t *testing.T, m *member, network *netlab.Network, peer *member, direct bool) time.Duration {
+	t.Helper()
+	m.MoveTo(t, network)
+	m.Impair(t, "delay", accessDelay.String())
+	netlab.Eventually(t, 10*time.Second, func() error {
+		there, back := m.peer(t, peer).Direct, peer.peer(t, m).Direct
+		if there.IsValid() != direct || back.IsValid() != direct {
+			return fmt.Errorf("%s is at %v, and %s at %v. Direct paths are expected: %t", peer.name, there, m.name, back, direct)
+		}
+		if direct && back.Addr() != m.ExternalIP() {
+			return fmt.Errorf("%s still sends to %v, but %s is at %v now", peer.name, back, m.name, m.ExternalIP())
+		}
+		return nil
+	})
+	pause := c.pause(t)
+	if pause > maxMovePause {
+		t.Errorf("until %s, the conversation paused for %v, want at most %v", time.Now().Format(time.TimeOnly), pause, maxMovePause)
+	}
+	return pause
 }
 
 // TestLostDirectPath has a router block the direct path during a conversation, and allow it

@@ -20,9 +20,14 @@ import (
 )
 
 var (
-	rounds = flag.Int("rounds", 1, "how often TestMatrix connects every pair")
-	report = flag.String("report", "", "where TestMatrix adds its measurements, as Markdown")
+	rounds = flag.Int("rounds", 1, "how often TestMatrix connects every pair, and TestMove moves there and back")
+	report = flag.String("report", "", "where these two add their measurements, as Markdown")
 )
+
+// accessDelay is how long a packet takes between any computer and the internet, where a test
+// cares about time. A round trip takes four times as long on a direct path, and eight times
+// through the relay.
+const accessDelay = 10 * time.Millisecond
 
 // pair is two kinds of access, in the order of netlab.Accesses.
 type pair struct{ a, b netlab.Access }
@@ -85,12 +90,9 @@ func mustBeDocumented(t *testing.T, table string) {
 func connectEveryPair(t *testing.T) map[pair]attempt {
 	t.Helper()
 	const (
-		// delay is how long a packet takes between any computer and the internet. A round
-		// trip takes four times as long on a direct path, and eight times through the relay.
-		delay                   = 10 * time.Millisecond
-		directTrip, relayedTrip = 4 * delay, 8 * delay
+		directTrip, relayedTrip = 4 * accessDelay, 8 * accessDelay
 		// If only one direction were direct, the difference would be twice as much as this.
-		tolerance = delay
+		tolerance = accessDelay
 		// Pings go on for longer than an unsuccessful search for a direct path.
 		pings, interval = 35, "0.2"
 	)
@@ -101,10 +103,10 @@ func connectEveryPair(t *testing.T) map[pair]attempt {
 		first[access] = h.joinFrom(t, h.internet.Join(t, access), fmt.Sprintf("first-%d", i))
 		second[access] = h.joinFrom(t, h.internet.Join(t, access), fmt.Sprintf("second-%d", i))
 	}
-	h.Impair(t, "delay", delay.String())
+	h.Impair(t, "delay", accessDelay.String())
 	for _, access := range netlab.Accesses {
 		for _, m := range []*member{first[access], second[access]} {
-			m.Impair(t, "delay", delay.String())
+			m.Impair(t, "delay", accessDelay.String())
 			m.mustKnow(t, 2*len(netlab.Accesses)-1)
 		}
 	}

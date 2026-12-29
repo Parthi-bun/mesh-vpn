@@ -15,19 +15,17 @@ const (
 // Network is a switch that hosts and routers plug into. Networks nest: the internet is
 // one, and so is what lies behind each router.
 type Network struct {
-	ns     *Namespace   // Holds the switch, a bridge named lan.
-	prefix netip.Prefix // Addresses to hand out.
-	last   netip.Addr   // The last address handed out.
-	// gateway is the router's address, or invalid on the internet, where every address
-	// is reachable directly.
-	gateway netip.Addr
-	router  *Router // Nil on the internet.
+	ns      *Namespace   // Holds the switch, a bridge named lan.
+	prefix  netip.Prefix // Addresses to hand out.
+	last    netip.Addr   // The last address handed out.
+	gateway netip.Addr   // The router's address, or invalid on the internet.
+	router  *Router      // Nil on the internet.
 }
 
 // Host is a machine in a namespace of its own, attached to a network.
 type Host struct {
 	*Namespace
-	IP      netip.Addr // Its first address.
+	IP      netip.Addr // Its first address in the network.
 	network *Network
 	port    string // The switch port that it is plugged into.
 }
@@ -48,14 +46,38 @@ func newNetwork(t *testing.T, ns *Namespace, prefix netip.Prefix) *Network {
 // Host attaches a new machine to the network.
 func (n *Network) Host(t *testing.T) *Host {
 	t.Helper()
-	host := &Host{Namespace: New(t), network: n, port: Name()}
-	Connect(t, host.Namespace, wan, n.ns, host.port)
-	n.ns.Run(t, "ip", "link", "set", host.port, "master", lan)
-	host.IP = host.AddIP(t)
-	if n.gateway.IsValid() {
-		host.Run(t, "ip", "route", "add", "default", "via", n.gateway.String())
-	}
+	host := &Host{Namespace: New(t)}
+	host.plugInto(t, n)
 	return host
+}
+
+// MoveTo unplugs the host and plugs it into another network, where it gets a new address. That
+// may be the same as before, but whatever Impair did is gone.
+func (h *Host) MoveTo(t *testing.T, n *Network) {
+	t.Helper()
+	h.Run(t, "ip", "link", "delete", wan)
+	h.plugInto(t, n)
+}
+
+func (h *Host) plugInto(t *testing.T, n *Network) {
+	t.Helper()
+	h.network, h.port = n, Name()
+	Connect(t, h.Namespace, wan, n.ns, h.port)
+	n.ns.Run(t, "ip", "link", "set", h.port, "master", lan)
+	h.IP = h.AddIP(t)
+	if n.gateway.IsValid() {
+		h.Run(t, "ip", "route", "add", "default", "via", n.gateway.String())
+	} else { // Every address is reachable directly.
+		h.Run(t, "ip", "route", "add", "default", "dev", wan)
+	}
+}
+
+// ExternalIP returns the address by which the internet knows the host.
+func (h *Host) ExternalIP() netip.Addr {
+	if routers := h.Routers(); len(routers) > 0 {
+		return routers[len(routers)-1].IP
+	}
+	return h.IP
 }
 
 // Routers returns the routers between the host and the internet, starting with the closest.

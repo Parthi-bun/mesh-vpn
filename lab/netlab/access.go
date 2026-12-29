@@ -35,17 +35,24 @@ var nats = map[Access]NAT{
 // Join connects a new host to the network with the given kind of access.
 func (n *Network) Join(t *testing.T, access Access) *Host {
 	t.Helper()
+	return n.Behind(t, access).Host(t)
+}
+
+// Behind returns a network whose hosts have the given kind of access. Except for public access,
+// it is a new one.
+func (n *Network) Behind(t *testing.T, access Access) *Network {
+	t.Helper()
 	switch access {
 	case Public:
-		return n.Host(t)
+		return n
 	case CarrierGrade:
-		return n.Carrier(t).LAN.Join(t, PortRestricted)
+		return n.Carrier(t).LAN.Behind(t, PortRestricted)
 	}
 	nat, ok := nats[access]
 	if !ok {
 		t.Fatalf("unknown kind of access %q", access)
 	}
-	return n.Router(t, nat).LAN.Host(t)
+	return n.Router(t, nat).LAN
 }
 
 // CarrierNAT is a provider's NAT. The addresses between it and the home routers are reserved

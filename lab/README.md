@@ -12,6 +12,13 @@ laptop.Impair(t, "delay", "40ms", "loss", "1%")
 laptop.Run(t, "ping", "-c", "1", server.IP.String())
 ```
 
+A host can also move to another network while it is running:
+
+```go
+hotspot := internet.Behind(t, netlab.CarrierGrade)
+laptop.MoveTo(t, hotspot)
+```
+
 ## What is behind `Join`
 
 ```text
@@ -46,11 +53,12 @@ These tests use the same commands as people do, starting with `meshctl admin ini
 | `TestMeshRefresh` | Two members maintain a TCP connection across a protected rekey with 1% packet loss in each direction. Set `MESHVPN_PQ_SOAK=24h` and use `-timeout 25h` for the long run. |
 | `TestMembersAtHome` | Two members behind one router. They have to use their private addresses. |
 | `TestSameCarrier` | Two members with one provider, but each with a router of their own. They connect directly if the provider's NAT supports hairpinning, and use the relay if it doesn't. |
+| `TestMove` | A laptop leaves its network at home during a TCP connection and gets into another one, then comes back. |
 | `TestLostDirectPath` | A router silently drops the packets of the direct path during a TCP connection, and later lets them through again. |
 | `TestRouterRestart` | A home router forgets all its mappings during a TCP connection. |
 | `TestRelayRestart` | The server restarts during a TCP connection that depends on the relay. |
 
-`TestMatrix` runs once by default. After `./lab`, `-rounds 20` repeats it, always with new networks, and `-report FILE` writes down the measurements.
+`TestMatrix` and `TestMove` do everything once by default. After `./lab`, `-rounds 20` repeats it, and `-report FILE` writes down the measurements. Every round of the matrix has new networks.
 
 ## How it is tested on a Mac
 
@@ -61,6 +69,7 @@ A Mac can't be divided into several, so the tests use the one that they run on. 
 | `TestMember` | The Mac joins, transfers some data, and leaves. |
 | `TestCrash` | `meshd` is killed during a connection. |
 | `TestConflict` | The Mac already has a route for the addresses of the mesh. |
+| `TestMove` | The Mac gets into another network. |
 | `TestNeighbour` | A computer on the same network, which isn't a member, sends packets to the Mac's address in the mesh, and in the name of a member. |
 
 The first three also compare the Mac's interfaces, routes and firewall rules with those from before. The neighbour is simulated with a pair of `feth` interfaces, the two ends of a virtual cable, which macOS has for its own tests.
