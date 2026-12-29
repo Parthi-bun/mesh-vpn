@@ -8,6 +8,7 @@ A VPN written in Go that connects computers directly with each other, even if bo
 |---|---|
 | Linux lab and CI | Done |
 | Nodes on Linux and macOS, both tested in CI | Done |
+| Connections that survive a move to another network, and names for all members | Done |
 | Unencrypted tunnel, to show the data path | Done |
 | WireGuard protocol, tested against the kernel's implementation and `wireguard-go` | Done |
 | NAT lab with seven kinds of internet access, and a probe that recognises them | Done |
@@ -186,7 +187,7 @@ It asks for the join key. Later, the same command starts the VPN again.
 bin/meshctl admin policy policy.json
 ```
 
-Now `sudo bin/meshctl status` lists the other nodes and whether packets to them take a direct path or the relay. `sudo bin/meshctl ping web` checks the connection to one, and `sudo bin/meshctl down` stops the VPN. The next `up` needs no key. If a laptop is stolen, `bin/meshctl admin revoke laptop` cuts it off.
+Now every program can reach the other nodes by name, for example with `ssh web.mesh.internal`. On most systems, `ssh web` is enough. `sudo bin/meshctl status` lists the nodes and whether packets to them take a direct path or the relay. `sudo bin/meshctl ping web` checks the connection to one, and `sudo bin/meshctl down` stops the VPN. The next `up` needs no key. If a laptop is stolen, `bin/meshctl admin revoke laptop` cuts it off.
 
 The `POST-QUANTUM` column in `meshctl status` shows the mode for each peer.
 
@@ -249,6 +250,7 @@ It reports how the NAT assigns ports, whose packets it accepts, and which privat
 - The mesh is IPv4 only. The tunnels between nodes can use IPv6.
 - There is one relay, in the coordination server. Far away from it, relayed connections are slow.
 - Nodes don't start by themselves after a reboot. Run `meshctl up`, or have a service manager run `meshd -state /var/lib/meshvpn`. On macOS, the directory is `/var/db/meshvpn`.
+- On Linux, names need `systemd-resolved`. Programs that don't ask the system for names, such as some browsers, may not find them. [Decision record 15](docs/decisions/0015-a-dns-server-for-the-mesh.md) has the details.
 - Clocks have to be roughly right, and must not go back. Peers ignore handshakes that seem to be older than the last one, as WireGuard always does.
 - On a computer with several addresses, packets leave from the one that the routing table prefers, even if the peer has called another.
 - In the configuration of a single tunnel, endpoints must be IP addresses, not host names, and `FwMark` isn't supported. There is no equivalent of `wg-quick`: you assign addresses and routes yourself. Routing all traffic through the tunnel (`0.0.0.0/0`) needs a separate route to the peer's endpoint, or the encrypted packets would enter the tunnel again.
@@ -266,6 +268,7 @@ It reports how the NAT assigns ports, whose packets it accepts, and which privat
 | `internal/paths`, `internal/probe` | Find a direct path to each peer, and use the relay until then |
 | `internal/relay` | Passes on packets between nodes |
 | `internal/netwatch` | Notices when this computer gets into another network or wakes up |
+| `internal/names` | Lets programs reach the nodes by name |
 | `internal/membership`, `internal/policy`, `internal/signed` | What the administrator decides and signs |
 | `internal/admin` | The administrator's key and record of decisions |
 | `internal/control` | How nodes and the administrator talk to the server |
@@ -280,9 +283,10 @@ It reports how the NAT assigns ports, whose packets it accepts, and which privat
 | `internal/wire`, `internal/packet` | Message and packet formats |
 | `internal/config` | The configuration file |
 | `internal/tun` | Virtual network interfaces |
+| `internal/command` | Runs commands of the operating system |
 | `cmd/natprobe`, `internal/natprobe` | Recognises the kind of NAT that a machine is behind |
 | `internal/stun` | The messages that tell a node its public address |
-| `lab` | Integration tests in Linux network namespaces, and on a Mac |
+| `lab` | Integration tests in Linux network namespaces, and on a real computer |
 
 [docs/decisions](docs/decisions/README.md) explains the choices behind the design.
 

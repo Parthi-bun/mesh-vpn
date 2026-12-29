@@ -16,3 +16,4 @@ Each file covers one choice that shapes the code: what was chosen, what else was
 12. [Two handshakes for a mesh tunnel](0012-two-handshakes.md)
 13. [macOS with its own commands](0013-macos-with-its-own-commands.md)
 14. [Starting over after a move](0014-starting-over-after-a-move.md)
+15. [A DNS server for nothing but the mesh](0015-a-dns-server-for-the-mesh.md)
