@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net"
@@ -308,6 +309,64 @@ func TestOldCopy(t *testing.T) {
 	}
 }
 
+// TestRestoredServer continues with a server that lacks the last decisions, because it has been set
+// up again with an old copy of its data, or without any. The next decision has to repeat them.
+func TestRestoredServer(t *testing.T) {
+	rules := []policy.Rule{{From: []string{"phone"}, To: []string{"web"}, Allow: []string{"icmp"}}}
+	for name, decide := range map[string]func(*Admin) error{
+		"connecting": func(a *Admin) error { return a.Connect(t.Context(), *a.state.Server) },
+		"inviting": func(a *Admin) error {
+			_, err := a.Invite(t.Context(), "laptop", nil, time.Hour) // The name is free again.
+			return err
+		},
+		"revoking":     func(a *Admin) error { return a.Revoke(t.Context(), "phone") },
+		"making rules": func(a *Admin) error { return a.SetRules(t.Context(), rules) },
+	} {
+		for _, hasCopy := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, copy: %v", name, hasCopy), func(t *testing.T) {
+				a := connected(t, "10.90.0.0/16")
+				stolen := a.mustInvite(t, "laptop").Invite.Public()
+				a.mustInvite(t, "phone")
+				old, err := control.NewClient(*a.state.Server).Record(t.Context(), a.key())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := errors.Join(a.Revoke(t.Context(), "laptop"), a.SetRules(t.Context(), rules)); err != nil {
+					t.Fatal(err)
+				}
+
+				server, _ := startServer(t, a)
+				client := control.NewClient(server)
+				if hasCopy {
+					err := client.SetPolicy(t.Context(), *old.Policy)
+					for _, invite := range old.Invites {
+						err = errors.Join(err, client.AddInvite(t.Context(), invite))
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				a.state.Server = &server
+				if err := decide(a); err != nil {
+					t.Fatal(err)
+				}
+
+				record, err := client.Record(t.Context(), a.key())
+				if err != nil || record.Policy == nil {
+					t.Fatalf("the server has the record %+v, %v", record, err)
+				}
+				p, err := policy.Open(a.PublicKey(), *record.Policy)
+				if err != nil || !reflect.DeepEqual(p.Rules, rules) || !slices.Contains(p.Revoked, stolen) {
+					t.Errorf("the server has the policy %+v, %v", p, err)
+				}
+				if slices.ContainsFunc(a.state.Invites, func(invite membership.Invite) bool { return invite.ID == stolen }) {
+					t.Error("the revoked member is still on record")
+				}
+			})
+		}
+	}
+}
+
 // TestFastClock continues after a decision on another computer, whose clock is a day ahead.
 func TestFastClock(t *testing.T) {
 	a := connected(t, "10.90.0.0/16")
@@ -349,7 +408,7 @@ func TestDishonestServer(t *testing.T) {
 	if err := a.sync(t.Context(), control.NewClient(server)); err != nil {
 		t.Errorf("sync() with old decisions = %v", err)
 	}
-	if a.find("laptop") >= 0 || a.find("phone") < 0 || len(a.state.Policy.Rules) != 0 || !slices.Contains(a.state.Policy.Revoked, stolenID) {
+	if !a.state.Unconfirmed || a.find("phone") < 0 || len(a.state.Policy.Rules) != 0 || !slices.Contains(a.state.Policy.Revoked, stolenID) {
 		t.Errorf("the server has changed the record to %+v", a.state)
 	}
 

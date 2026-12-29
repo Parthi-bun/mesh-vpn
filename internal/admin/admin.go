@@ -111,7 +111,7 @@ func (a *Admin) client() (*control.Client, error) {
 }
 
 // Connect sets the server. To check that it works for this administrator, Connect sends it
-// the policy.
+// the policy. That also brings a server up to date that continues with an old copy of its data.
 func (a *Admin) Connect(ctx context.Context, server control.Server) error {
 	client := control.NewClient(server)
 	if err := a.sync(ctx, client); err != nil {
@@ -131,19 +131,25 @@ func (a *Admin) Connect(ctx context.Context, server control.Server) error {
 // sync adds decisions that are missing from the record, because it is an old copy, or because
 // the administrator uses another computer as well. Without them, the next policy would undo the
 // last one. The server can hide some, but it can't make any up.
+//
+// It also finds out whether the server lacks the newest policy, for example because it continues
+// with an old copy of its data. Somebody may be a member there who has been revoked since then.
 func (a *Admin) sync(ctx context.Context, client *control.Client) error {
 	record, err := client.Record(ctx, a.key())
 	if err != nil {
 		return err
 	}
+	var onServer policy.Policy
 	if record.Policy != nil {
-		p, err := policy.Open(a.PublicKey(), *record.Policy)
-		if err != nil {
+		if onServer, err = policy.Open(a.PublicKey(), *record.Policy); err != nil {
 			return fmt.Errorf("the server's answer can't be trusted: %w", err)
 		}
-		if p.Version > a.state.Policy.Version {
-			a.adopt(p)
-		}
+	}
+	switch own := a.state.Policy.Version; {
+	case onServer.Version > own:
+		a.adopt(onServer)
+	case onServer.Version < own:
+		a.state.Unconfirmed = true
 	}
 	for _, document := range record.Invites {
 		invite, err := membership.OpenInvite(a.PublicKey(), document)
@@ -182,6 +188,17 @@ func (a *Admin) Invite(ctx context.Context, name string, tags []string, valid ti
 	if err := a.sync(ctx, client); err != nil {
 		return control.JoinKey{}, err
 	}
+	// The new node will insist on a policy that is at least as new as the one on record. Also, the
+	// names of revoked members only become free with it.
+	if a.state.Unconfirmed {
+		policy, err := a.record(a.state.Policy)
+		if err == nil {
+			err = a.send(ctx, client, policy)
+		}
+		if err != nil {
+			return control.JoinKey{}, err
+		}
+	}
 	if len(a.state.Invites) == control.MaxNodes {
 		return control.JoinKey{}, fmt.Errorf("a mesh can't have more than %d members", control.MaxNodes)
 	}
@@ -191,16 +208,6 @@ func (a *Admin) Invite(ctx context.Context, name string, tags []string, valid ti
 	address, err := a.freeAddress()
 	if err != nil {
 		return control.JoinKey{}, err
-	}
-	// The new node will insist on a policy that is at least as new as this one.
-	if a.state.Unconfirmed {
-		policy, err := a.record(a.state.Policy)
-		if err == nil {
-			err = a.send(ctx, client, policy)
-		}
-		if err != nil {
-			return control.JoinKey{}, err
-		}
 	}
 	document, key, err := membership.SignInvite(a.key(), membership.Invite{
 		Name:    name,
