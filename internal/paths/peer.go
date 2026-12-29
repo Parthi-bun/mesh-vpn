@@ -198,6 +198,11 @@ func (p *peer) send(datagram []byte) {
 	}
 	if isHandshake(datagram) {
 		p.noteHandshake(now)
+		if p.needsPath(now) && p.heard.IsValid() {
+			// This may be the answer to a handshake that came from there. After waking up, a peer
+			// often finds this node before it is connected to the relay again.
+			p.conn.sendDirect(p.heard, datagram)
+		}
 	}
 	sent := p.current != nil && p.conn.sendDirect(p.current.address, datagram) && !p.current.inDoubt(now)
 	if !sent || now.Before(p.distrustUntil) {
@@ -284,6 +289,9 @@ func (p *peer) moved() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
+	if isHandshake(p.held) {
+		p.held = nil // The tunnel starts over as well. Its next handshake must not come right after this one.
+	}
 	p.questionPaths(now)
 	for _, path := range p.paths {
 		if !path.proven {

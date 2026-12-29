@@ -16,6 +16,7 @@ import (
 	"meshvpn/internal/probe"
 	"meshvpn/internal/ratelimit"
 	"meshvpn/internal/relay"
+	"meshvpn/internal/wire"
 )
 
 // TestEveryPairOfNATs compares the results with docs/nat-matrix.md. A carrier-grade NAT is
@@ -853,6 +854,29 @@ func TestHeldDatagram(t *testing.T) {
 			t.Errorf("still holding %q", peer.held)
 		}
 	})
+}
+
+// TestMoveWithHeldDatagram has a laptop move while a datagram is waiting for a connection. Data is still
+// wanted afterwards. A handshake isn't, because the tunnel starts another one after a move, and the
+// peer would ignore that if it came right after this one.
+func TestMoveWithHeldDatagram(t *testing.T) {
+	handshake := string((&wire.Initiation{}).Marshal())
+	for datagram, wanted := range map[string]bool{"data": true, handshake: false} {
+		synctest.Test(t, func(t *testing.T) {
+			n := newInternet(t)
+			a, b := n.join(blocked), n.join(blocked)
+			n.start(a, b)
+			a.leaveRelay()
+			a.Moved()
+			a.send(b, datagram)
+			a.Moved()
+			a.connectRelay()
+			time.Sleep(time.Second)
+			if arrived := len(b.received) == 1; arrived != wanted {
+				t.Errorf("a datagram of %d bytes has arrived: %t, want %t", len(datagram), arrived, wanted)
+			}
+		})
+	}
 }
 
 func TestUnusableKey(t *testing.T) {

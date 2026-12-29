@@ -46,8 +46,9 @@ type peer struct {
 	sent, received uint64
 
 	// pending is a handshake that this node started and that has no response yet.
-	pending           *pendingHandshake
-	lastHandshakeSent time.Time
+	pending *pendingHandshake
+	// nextInitiation is when this node may start another one.
+	nextInitiation time.Time
 
 	// The newest initiation accepted from the peer. Older ones are replays.
 	newestInitiation       noise.Timestamp
@@ -124,8 +125,12 @@ func (p *peer) startOver(slept time.Duration) {
 		p.forgetKeys()
 	}
 	if repeat {
-		p.lastHandshakeSent = time.Time{}
-		p.startHandshake()
+		// The peer would ignore this one if it came too soon after the last one. That may have waited
+		// for a path, and left only now.
+		const wait = 2 * minInitiationInterval
+		p.nextInitiation = time.Now().Add(wait)
+		p.timers.handshakeAttempts = 0
+		p.timers.retryHandshake.reset(wait)
 	}
 }
 
@@ -330,7 +335,7 @@ func (p *peer) startHandshake() {
 // only a moment ago, once enough time has passed. Until then the peer's handshake may
 // still succeed, which cancels this one.
 func (p *peer) sendInitiation() {
-	if wait := rekeyTimeout - time.Since(p.lastHandshakeSent); wait > 0 {
+	if wait := time.Until(p.nextInitiation); wait > 0 {
 		if !p.timers.retryHandshake.pending() {
 			p.timers.retryHandshake.reset(wait + jitter())
 		}
@@ -358,7 +363,7 @@ func (p *peer) initiate(index uint32, psk noise.PresharedKey, exchanged bool) {
 
 func (p *peer) sendHandshakeMessage(message []byte) {
 	p.stamper.Stamp(message)
-	p.lastHandshakeSent = time.Now()
+	p.nextInitiation = time.Now().Add(rekeyTimeout)
 	p.write(message)
 	p.authenticatedSent()
 }

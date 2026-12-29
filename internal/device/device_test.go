@@ -354,18 +354,24 @@ func TestSessionIsKept(t *testing.T) {
 	}
 }
 
-// TestStartOverDuringHandshake has a computer get into another network, or fall asleep, before a
-// handshake is answered. It must start another one at once.
+// TestStartOverDuringHandshake has a computer get into another network, or fall asleep, before the
+// answer to its handshake arrives. It must soon start another one, but not before the peer accepts it.
 func TestStartOverDuringHandshake(t *testing.T) {
 	for _, slept := range []time.Duration{0, time.Hour} {
 		simulate(t, func(t *testing.T, network *network) {
 			alice, bob := startPair(t, network)
-			network.setRoute(func(datagram) int { return 0 })
+			network.setRoute(func(d datagram) int {
+				if d.source == bob.outer {
+					return 0 // The answer goes to the old network.
+				}
+				return 1
+			})
 			alice.send(bob, "one")
 			expect(t, bob)
 			network.setRoute(nil)
 			alice.sleep(slept)
 			alice.device.StartOver()
+			time.Sleep(50 * time.Millisecond)
 			expect(t, bob, "one")
 		})
 	}

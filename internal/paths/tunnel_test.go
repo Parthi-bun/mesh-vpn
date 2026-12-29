@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/binary"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -20,6 +22,7 @@ import (
 // tunnel is a host with a tunnel. It is also the tunnel's TUN device.
 type tunnel struct {
 	*host
+	device   *device.Device
 	address  netip.Addr
 	outgoing chan []byte
 	arrived  chan struct{} // Receives something for every packet.
@@ -64,14 +67,16 @@ func (n *internet) connectTunnels(kindA, kindB access) (a, b *tunnel) {
 			MTU:            1420,
 			FixedEndpoints: true,
 			Peers: []device.PeerConfig{{
-				PublicKey:  peer.key,
-				Endpoint:   own.StandIn(peer.key),
-				AllowedIPs: []netip.Prefix{netip.PrefixFrom(peer.address, 32)},
+				PublicKey:   peer.key,
+				PostQuantum: true,
+				Endpoint:    own.StandIn(peer.key),
+				AllowedIPs:  []netip.Prefix{netip.PrefixFrom(peer.address, 32)},
 			}},
 		}, own, own.Conn, slog.New(slog.DiscardHandler))
 		if err != nil {
 			n.Fatal(err)
 		}
+		own.device = d
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() { own.Run(); close(done) }()
@@ -91,6 +96,66 @@ func (t *tunnel) sendPacket(to *tunnel) {
 	copy(packet[12:], t.address.AsSlice())
 	copy(packet[16:], to.address.AsSlice())
 	t.outgoing <- packet
+}
+
+// forgetArrived makes sure that only later packets count.
+func (t *tunnel) forgetArrived() {
+	for len(t.arrived) > 0 {
+		<-t.arrived
+	}
+}
+
+// ask sends packets to a peer, which answers every one of them, until the first answer is there. It
+// returns how long that took, or gives up after a minute.
+func (t *tunnel) ask(peer *tunnel) time.Duration {
+	t.forgetArrived()
+	peer.forgetArrived()
+	start := time.Now()
+	for len(t.arrived) == 0 && time.Since(start) < time.Minute {
+		t.sendPacket(peer)
+		for len(peer.arrived) > 0 {
+			<-peer.arrived
+			peer.sendPacket(t)
+		}
+		time.Sleep(oneWay)
+	}
+	return time.Since(start)
+}
+
+// TestWakeUp has a laptop asleep until its session is too old. After it wakes up, its network changes
+// three times within a moment, as on Ubuntu, and the node starts over each time. One of its handshakes
+// has to succeed without a long wait, whether the laptop first finds its peer or the relay.
+func TestWakeUp(t *testing.T) {
+	kinds := []access{public, fullCone, addressRestricted, portRestricted, symmetric}
+	for seed := range uint64(200) {
+		random := rand.New(rand.NewPCG(seed, 0))
+		kind := kinds[random.IntN(len(kinds))]
+		sleepUpTo := func(limit time.Duration) { time.Sleep(time.Duration(random.Int64N(int64(limit)))) }
+		synctest.Test(t, func(t *testing.T) {
+			n := newInternet(t)
+			a, b := n.connectTunnels(portRestricted, kind)
+			a.ask(b)
+			n.setDrop(func(_, _ netip.AddrPort) bool { return true })
+			a.leaveRelay()
+			time.Sleep(5 * time.Minute)
+			n.setDrop(nil)
+
+			var changes sync.WaitGroup
+			changes.Go(func() {
+				for range 3 {
+					sleepUpTo(40 * time.Millisecond)
+					a.Moved()
+					a.device.StartOver()
+				}
+				sleepUpTo(relayDelay)
+				a.connectRelay()
+			})
+			if took := a.ask(b); took > time.Second {
+				t.Errorf("peer with %s access, seed %d: the first answer took %v", kind.name, seed, took)
+			}
+			changes.Wait()
+		})
+	}
 }
 
 // TestWireGuardBlocked has a network on the way that lets everything through directly except
@@ -114,11 +179,8 @@ func TestWireGuardBlocked(t *testing.T) {
 				b.sendPacket(a)
 				time.Sleep(time.Second)
 			}
-			for _, to := range []*tunnel{a, b} {
-				for len(to.arrived) > 0 {
-					<-to.arrived
-				}
-			}
+			a.forgetArrived()
+			b.forgetArrived()
 			for range 300 {
 				a.sendPacket(b)
 				b.sendPacket(a)
