@@ -41,9 +41,8 @@ address=$(set_up)
 echo "$address"
 admin connect "$address"
 
-echo "== Joining the mesh"
+echo "== Joining the mesh, and having the service take over"
 admin invite web | grep -o 'mesh://.*' | sudo meshctl up
-sudo meshctl down
 sudo systemctl enable --quiet --now meshd
 connected "after the start"
 
@@ -65,8 +64,8 @@ connected "after a crash"
 echo "== Stopping the VPN, which has to stay off"
 sudo meshctl down
 sleep 3
-if systemctl is-active --quiet meshd; then
-	fail "meshd runs again"
+if systemctl is-active --quiet meshd || sudo meshctl status 2>/dev/null; then
+	fail "the VPN is on again"
 fi
 systemctl show --property LimitNOFILE --property MemoryMax mesh-control
 systemd-analyze security --no-pager mesh-control | tail -n 1

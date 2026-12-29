@@ -36,14 +36,10 @@ The next step is to [invite nodes](../README.md#a-mesh). The server doesn't run 
 
 The other programs are installed there too, so the server can join its own mesh. That makes it easy to try out the mesh with a single computer at home. Nodes on Linux need the `nft` command. Ubuntu's images for servers include it. On Debian, run `sudo apt update` and `sudo apt install nftables` first.
 
-`meshctl up` asks for the join key, and the last two commands have the VPN start after every reboot:
+`meshctl up` asks for the join key, and the second command has the VPN start after every reboot:
 
 ```bash
 sudo meshctl up
-```
-
-```bash
-sudo meshctl down
 ```
 
 ```bash
@@ -51,6 +47,8 @@ sudo systemctl enable --now meshd
 ```
 
 `meshd.service` also works on any other Linux computer with the programs in `/usr/local/bin`.
+
+Everybody on the internet can try to break into this computer, so leave it out of `from` in the [rules](../README.md#a-mesh). The other members can still connect to it, but it can't connect to them. This matters because you can't cut it off like a stolen laptop: revocations reach the nodes through the server, and whoever controls it could hold back its own.
 
 ## Keeping a copy
 

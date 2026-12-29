@@ -7,6 +7,9 @@ StartLimitIntervalSec=0
 ConditionPathExists=/var/lib/meshvpn/identity.json
 
 [Service]
+# If the VPN was started with "meshctl up", this one takes over. Otherwise it would come back after
+# "meshctl down". The hyphen means that it is no problem if there is nothing to stop.
+ExecStartPre=-/usr/local/bin/meshctl down
 ExecStart=/usr/local/bin/meshd -state /var/lib/meshvpn
 # "meshctl down" stops it for good, but a crash doesn't.
 Restart=on-failure
