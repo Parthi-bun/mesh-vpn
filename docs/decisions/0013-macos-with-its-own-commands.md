@@ -7,12 +7,12 @@
 - *A Network Extension.* This is how Apple wants VPNs to be built. The system then starts the VPN by itself and shows it in its settings. But an extension has to be part of an app that is signed with a paid developer account, so nobody else could build this project and use it.
 - *Talking to the kernel instead of running commands.* Apple doesn't document the interface of `pf`, the firewall. `pfctl` belongs to the system, and so it always fits the kernel. The other commands run only once, when the VPN starts.
 - *Removing old rules at the next start.* After a crash, they would stay for as long as nobody starts the VPN again. A network that really uses the same addresses would be out of reach, and nothing would say why.
-- *No firewall rules.* A Mac refuses packets for the address of its tunnel if they arrive somewhere else. But it stops doing so when it shares its internet connection, and it always accepts packets that pretend to come from a member. [A test](../../lab/local/neighbour_darwin_test.go) shows that both arrive without the rules.
+- *No firewall rules.* A Mac refuses packets for the address of its tunnel if they arrive somewhere else. But it stops doing so when it shares its internet connection, and it always accepts packets that pretend to come from a member. It also sends packets for a member to the Wi-Fi if that claims to know a better way, as [record 10](0010-packet-filter.md) explains. [A test](../../lab/local/neighbour_darwin_test.go) shows that all of this happens without the rules.
 
 **Consequences**
 
 - The interface is called `utun` and a number, which the system picks. Other VPNs and some of Apple's services have such interfaces too.
-- For macOS, this is a cable with a single computer at the other end. The rest of the mesh needs a route. If there already is one for the same network, `meshd` doesn't start.
+- For macOS, this is a cable with a single computer at the other end. The rest of the mesh needs a route. If there already is one for the same network, `meshd` doesn't start. If the Mac joins such a network later, macOS replaces the route, and doesn't bring it back afterwards. Nothing leaves the tunnel then, but the mesh is out of reach until `meshd` starts again.
 - Linux never sends out packets for its own address. macOS sends them into the tunnel, so `meshd` hands them back.
 - `pf` is off by default. `meshd` turns it on, and off again unless another program needs it too, which `pf` keeps count of.
 - The rules are below `com.apple/`, because the original `/etc/pf.conf` only includes rules from there. In return, they survive when that file is loaded again. `meshd` refuses to start if the line for it is missing. It doesn't notice if somebody turns `pf` off later, or loads completely different rules.

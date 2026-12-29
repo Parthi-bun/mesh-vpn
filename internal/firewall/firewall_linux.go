@@ -20,8 +20,9 @@ import (
 // often begins by deleting all rules, whoever they belong to, when it is reloaded.
 const refreshInterval = 10 * time.Second
 
-// rules replace those with the same name, if there are any. The first one protects the node's
-// address. The second drops packets that pretend to come from a member.
+// rules replace those with the same name, if there are any. The first chain protects the node's
+// address, and drops packets that pretend to come from a member. The second one keeps packets for
+// members in the tunnel, even if another network has a route for them that looks better.
 const rules = `
 table ip %[1]s
 delete table ip %[1]s
@@ -31,6 +32,11 @@ table ip %[1]s {
 		iifname { %[2]q, "lo" } accept
 		ip daddr %[3]v drop
 		ip saddr %[4]v drop
+	}
+	chain postrouting {
+		type filter hook postrouting priority raw; policy accept;
+		oifname { %[2]q, "lo" } accept
+		ip daddr %[4]v drop
 	}
 }
 `

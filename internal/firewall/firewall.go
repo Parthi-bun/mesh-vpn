@@ -1,8 +1,9 @@
-// Package firewall keeps other networks away from a node's address in the mesh.
+// Package firewall separates the mesh from the other networks that a computer is in.
 //
-// Without it, a computer on the same Wi-Fi could send packets to that address directly, or
-// pretend to be a member. Such packets would never pass through the tunnel, where the mesh's
-// own rules are enforced.
+// Without it, a computer on the same Wi-Fi could send packets to a node's address in the mesh
+// directly, or pretend to be a member. Such packets would never pass through the tunnel, where the
+// mesh's own rules are enforced. And if the Wi-Fi claimed to know the way to a member, packets for
+// that member would go there, without encryption.
 package firewall
 
 import (
@@ -17,9 +18,9 @@ import (
 	"time"
 )
 
-// Protect makes sure that packets for the address, or from the network around it, only arrive
-// through one interface, which must exist already. It fails if another process does the same for
-// this address.
+// Protect makes sure that packets for the address, and those from and to the network around it, only
+// take one interface, which must exist already. It fails if another process does the same for this
+// address.
 func Protect(interfaceName string, address netip.Prefix, log *slog.Logger) (*Protection, error) {
 	p, err := protect(interfaceName, address, log)
 	if err != nil {

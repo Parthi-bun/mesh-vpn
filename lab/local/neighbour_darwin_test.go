@@ -3,6 +3,7 @@
 package local
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -31,6 +32,8 @@ const (
 	neighbourEnd = "feth7101"
 )
 
+var neighbourHardware = net.HardwareAddr{2, 0, 0, 0, 0, 2}
+
 func newLAN(t *testing.T) *lan {
 	t.Helper()
 	l := &lan{own: netip.MustParseAddr("192.0.2.1"), neighbour: netip.MustParseAddr("192.0.2.2")}
@@ -46,6 +49,8 @@ func newLAN(t *testing.T) *lan {
 		t.Fatal(err)
 	}
 	l.hardware = end.HardwareAddr
+	// The neighbour never answers when this Mac asks for its hardware address.
+	run(t, "arp", "-s", l.neighbour.String(), neighbourHardware.String(), "ifscope", ownEnd)
 	if l.bpf, err = openBPF(neighbourEnd); err != nil {
 		t.Fatal(err)
 	}
@@ -102,8 +107,7 @@ func (l *lan) arrives(t *testing.T, from, to netip.Addr) bool {
 	binary.BigEndian.PutUint16(packet[24:], 8+uint16(len(text))) // Without a checksum, which is optional.
 	packet = append(packet, text...)
 
-	neighbour := net.HardwareAddr{2, 0, 0, 0, 0, 2}
-	frame := append(append([]byte(nil), l.hardware...), neighbour...)
+	frame := append(append([]byte(nil), l.hardware...), neighbourHardware...)
 	frame = append(binary.BigEndian.AppendUint16(frame, 0x0800), packet...) // It contains IPv4.
 	if _, err := unix.Write(l.bpf, frame); err != nil {
 		t.Fatalf("can't send a frame: %v", err)
@@ -123,6 +127,49 @@ func (l *lan) arrives(t *testing.T, from, to netip.Addr) bool {
 	return true
 }
 
+// sees reports whether the neighbour receives a frame that contains certain bytes, after something
+// has been done.
+func (l *lan) sees(t *testing.T, content []byte, do func()) bool {
+	t.Helper()
+	fd, err := openBPF(neighbourEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	// Reading takes what there is, and doesn't wait for more.
+	if err := errors.Join(unix.IoctlSetPointerInt(fd, unix.BIOCIMMEDIATE, 1), unix.SetNonblock(fd, true)); err != nil {
+		t.Fatal(err)
+	}
+	size, err := unix.IoctlGetInt(fd, unix.BIOCGBLEN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buffer := make([]byte, size) // BPF accepts no other size.
+	do()
+	for start := time.Now(); time.Since(start) < 500*time.Millisecond; time.Sleep(10 * time.Millisecond) {
+		n, err := unix.Read(fd, buffer)
+		if err != nil && !errors.Is(err, unix.EAGAIN) {
+			t.Fatal(err)
+		}
+		if err == nil && bytes.Contains(buffer[:n], content) {
+			return true
+		}
+	}
+	return false
+}
+
+// leaks has the network claim that it can reach a member, as any DHCP server can. It reports
+// whether the neighbour then receives what a program on this Mac sends to that member.
+func (l *lan) leaks(t *testing.T, member netip.Addr) bool {
+	t.Helper()
+	run(t, "route", "-n", "add", "-host", member.String(), l.neighbour.String())
+	defer run(t, "route", "-n", "delete", "-host", member.String())
+	secret := []byte("a secret")
+	return l.sees(t, secret, func() {
+		l.listener.WriteToUDPAddrPort(secret, netip.AddrPortFrom(member, 9000)) // It may be refused.
+	})
+}
+
 func checksum(header []byte) uint16 {
 	var sum uint32
 	for i := 0; i < len(header); i += 2 {
@@ -135,7 +182,8 @@ func checksum(header []byte) uint16 {
 }
 
 // TestNeighbour has a computer on the same network, but not in the mesh, talk to this Mac's
-// address in the mesh, and pretend to be a member. Its packets don't pass through the tunnel.
+// address in the mesh, and pretend to be a member. Its packets don't pass through the tunnel. Then
+// it tries to receive what is meant for a member.
 func TestNeighbour(t *testing.T) {
 	m, l := newMesh(t), newLAN(t)
 	m.mustPing(t)
@@ -163,6 +211,9 @@ func TestNeighbour(t *testing.T) {
 				t.Errorf("%s, a packet %s arrives", when, f.what)
 			}
 		}
+		if l.leaks(t, m.mirror) {
+			t.Errorf("%s, a packet for a member leaves outside of the tunnel", when)
+		}
 	}
 	mustBeProtected("while the VPN is up")
 	run(t, "pfctl", "-f", "/etc/pf.conf")
@@ -175,5 +226,8 @@ func TestNeighbour(t *testing.T) {
 		if !l.arrives(t, f.from, f.to) {
 			t.Errorf("even without the rules, a packet %s doesn't arrive", f.what)
 		}
+	}
+	if !l.leaks(t, m.mirror) {
+		t.Error("even without the rules, a packet for a member doesn't leave")
 	}
 }

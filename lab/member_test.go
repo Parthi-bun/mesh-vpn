@@ -288,6 +288,41 @@ func TestNeighbour(t *testing.T) {
 	}
 }
 
+// TestForeignRoute has the laptop's network claim that it can reach another member, as any DHCP
+// server can. Packets for that member must not leave the laptop without encryption.
+func TestForeignRoute(t *testing.T) {
+	h := newHeadquarters(t)
+	laptop, web := h.join(t, "laptop"), h.join(t, "web")
+	h.setPolicy(t, allowPing)
+	laptop.mustPing(t, web)
+
+	neighbour := h.internet.Host(t)
+	neighbour.Run(t, "ip", "address", "add", web.ip.String()+"/32", "dev", "lo")
+	listener := neighbour.ListenUDP(t, netip.AddrPortFrom(web.ip, 9000))
+	laptop.Run(t, "ip", "route", "add", web.ip.String(), "via", neighbour.IP.String())
+	program := laptop.ListenUDP(t, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
+	leaks := func() bool {
+		t.Helper()
+		_, sendErr := program.WriteToUDPAddrPort([]byte("a secret"), netip.AddrPortFrom(web.ip, 9000))
+		if err := listener.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := listener.ReadFromUDPAddrPort(make([]byte, 100))
+		if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatal(err)
+		}
+		t.Logf("sending: %v, receiving: %v", sendErr, err)
+		return err == nil
+	}
+	if leaks() {
+		t.Error("a packet for a member has left outside of the tunnel")
+	}
+	laptop.ctl(t, "down")
+	if !leaks() {
+		t.Error("the packet doesn't even arrive without the VPN, so this test proves nothing")
+	}
+}
+
 // TestPolicyChange withdraws the permission for one of two connections that are in use.
 func TestPolicyChange(t *testing.T) {
 	h := newHeadquarters(t)

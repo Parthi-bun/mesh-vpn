@@ -21,12 +21,16 @@ const pfctl = "/sbin/pfctl"
 // rules while the system is running. Each uses a name of its own below com.apple.
 const systemAnchor = `anchor "com.apple/*"`
 
-// rules drop packets for the node's address, and those that pretend to come from a member.
-// Programs on this computer may use the address among themselves, which happens on lo0.
+// rules drop packets for the node's address that don't come from the tunnel, and those that pretend
+// to come from a member. Packets for members can only leave through the tunnel, even if another
+// network has a route for them that looks better. Programs on this computer may use the addresses
+// among themselves, which happens on lo0.
 const rules = `
 pass in quick on lo0 inet from %[3]v to any no state
 block drop in quick on ! %[1]s inet from any to %[2]v
 block drop in quick on ! %[1]s inet from %[3]v to any
+pass out quick on lo0 inet from any to %[3]v no state
+block drop out quick on ! %[1]s inet from any to %[3]v
 `
 
 // remove is a script that removes the rules, and turns pf off if nobody else needs it.
