@@ -113,4 +113,7 @@ jobs:
       - name: Stock WireGuard between two namespaces
         run: sudo lab/stock.sh
       - name: Lab tests
-        run: sudo env "PATH=$PATH" go test -tags lab -count=1 -v -timeout 10m ./lab ${{ matrix.args }}
+        shell: bash # With this, the step fails if any part of a pipeline does.
+        run: |
+          sudo env "PATH=$PATH" go test -tags lab -count=1 -v -timeout 10m ./lab ${{ matrix.args }} | tee output.txt
+          grep -q '^--- PASS' output.txt # Go doesn't mind if there is no test with that name.
