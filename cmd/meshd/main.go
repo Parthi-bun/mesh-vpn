@@ -52,6 +52,7 @@ func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("meshd", flag.ContinueOnError)
 	name := flags.String("interface", "mesh0", "`name` of the TUN device to create")
 	state := flags.String("state", "", "`directory` with the state of a member of a mesh")
+	statusDir := flags.String("status-dir", "", "private `directory` for meshctl status with -config")
 	path := flags.String("config", "", "`file` with keys and peers, to run without a mesh")
 	mtu := flags.Int("mtu", defaultMTU, "largest packet, in `bytes`, that enters the tunnel")
 	var level slog.Level
@@ -67,7 +68,10 @@ func run(ctx context.Context, args []string) error {
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	if *path != "" {
-		return runAlone(ctx, *name, *path, *mtu, log)
+		return runAlone(ctx, *name, *path, *statusDir, *mtu, log)
+	}
+	if *statusDir != "" {
+		return errors.New("-status-dir requires -config")
 	}
 	return node.Run(ctx, node.Config{
 		Dir: *state,
@@ -102,7 +106,7 @@ func (t protectedTUN) Close() error {
 }
 
 // runAlone runs a tunnel without a mesh.
-func runAlone(ctx context.Context, name, path string, mtu int, log *slog.Logger) error {
+func runAlone(ctx context.Context, name, path, statusDir string, mtu int, log *slog.Logger) error {
 	settings, err := readConfig(path)
 	if err != nil {
 		return err
@@ -123,6 +127,13 @@ func runAlone(ctx context.Context, name, path string, mtu int, log *slog.Logger)
 	}, tunnel, conn, log)
 	if err != nil {
 		return errors.Join(err, tunnel.Close(), conn.Close())
+	}
+	if statusDir != "" {
+		closeStatus, err := node.ServeTunnelStatus(ctx, statusDir, name, d, log)
+		if err != nil {
+			return errors.Join(err, tunnel.Close(), conn.Close())
+		}
+		defer closeStatus()
 	}
 	log.Info("tunnel is up", "interface", name, "listen", conn.LocalAddr(), "mtu", mtu, "peers", len(settings.Peers))
 	return d.Run(ctx)

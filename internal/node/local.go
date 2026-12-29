@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"meshvpn/internal/device"
 )
 
 // A running node can be asked for its status, or to stop, through a socket in its state
@@ -32,39 +34,93 @@ var ErrNotRunning = errors.New("the VPN isn't running")
 // that already exists is left over from a crash.
 func listenLocal(dir string) (net.Listener, error) {
 	path := filepath.Join(dir, socketFile)
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSocket == 0 {
+			return nil, fmt.Errorf("%s isn't a socket", path)
+		}
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	return net.Listen("unix", path)
 }
 
+// ServeTunnelStatus exposes the peers of a standalone tunnel to meshctl
+// through a private, read-only status socket. It returns a cleanup function.
+func ServeTunnelStatus(ctx context.Context, dir, name string, d *device.Device, log *slog.Logger) (func(), error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode().Perm()&0o077 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return nil, fmt.Errorf("%s must be a private directory owned by the daemon user", dir)
+	}
+	unlock, err := lock(dir)
+	if err != nil {
+		return nil, err
+	}
+	listener, err := listenLocal(dir)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	status := func() Status {
+		s := Status{Standalone: true, Name: name}
+		for _, p := range d.Peers() {
+			s.Peers = append(s.Peers, Peer{
+				Name: p.PublicKey.String(), Direct: p.Endpoint, LastHandshake: p.LastHandshake,
+				Sent: p.Sent, Received: p.Received, PostQuantum: p.PostQuantum,
+			})
+		}
+		return s
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		serveLocal(ctx, listener, log, status, nil)
+	}()
+	return func() {
+		cancel()
+		<-done
+		unlock()
+	}, nil
+}
+
 // serveLocal answers requests until ctx is cancelled.
-func (n *node) serveLocal(ctx context.Context, listener net.Listener, stop func()) {
+func serveLocal(ctx context.Context, listener net.Listener, log *slog.Logger, status func() Status, stop func()) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+statusPath, func(w http.ResponseWriter, _ *http.Request) {
-		if err := json.NewEncoder(w).Encode(n.status()); err != nil {
-			n.log.Debug("can't send the status", "error", err)
+		if err := json.NewEncoder(w).Encode(status()); err != nil {
+			log.Debug("can't send the status", "error", err)
 		}
 	})
-	mux.HandleFunc("POST "+stopPath, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-		stop()
-	})
+	if stop != nil {
+		mux.HandleFunc("POST "+stopPath, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+			stop()
+		})
+	}
 	server := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: localTimeout,
-		ErrorLog:          slog.NewLogLogger(n.log.Handler(), slog.LevelDebug),
+		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelDebug),
 	}
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
 	select {
 	case err := <-served:
-		n.log.Error("can't be controlled any more", "error", err)
+		log.Error("can't be controlled any more", "error", err)
 	case <-ctx.Done():
 		timeout, cancel := context.WithTimeout(context.WithoutCancel(ctx), localTimeout)
 		defer cancel()
 		if err := errors.Join(server.Shutdown(timeout), server.Close()); err != nil {
-			n.log.Debug("local requests were cut off", "error", err)
+			log.Debug("local requests were cut off", "error", err)
 		}
 	}
 }

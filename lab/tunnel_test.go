@@ -34,6 +34,7 @@ type node struct {
 	outer           string          // Address on the network between the nodes.
 	v4, v6          string          // Addresses inside the tunnel.
 	private, public string          // Keys in base64.
+	statusDir       string          // For the live status of a standalone meshd.
 	daemon          *netlab.Process // Nil for the kernel's implementation.
 }
 
@@ -122,7 +123,8 @@ AllowedIPs = %s/32, %s/128
 
 	switch n.kind {
 	case mesh:
-		n.daemon = n.Start(t, meshd, "-interface", n.dev, "-config", path, "-log-level", level)
+		n.statusDir = filepath.Join(t.TempDir(), "status")
+		n.daemon = n.Start(t, meshd, "-interface", n.dev, "-config", path, "-status-dir", n.statusDir, "-log-level", level)
 		n.WaitLink(t, n.dev)
 	case kernel:
 		n.Run(t, "ip", "link", "add", n.dev, "type", "wireguard")

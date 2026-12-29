@@ -45,6 +45,9 @@ func up(ctx context.Context, args []string) error {
 		return err
 	}
 	if s, err := node.GetStatus(ctx, dir); err == nil {
+		if s.Standalone {
+			return errors.New("this directory is in use by a standalone tunnel")
+		}
 		fmt.Printf("%s is already up at %v\n", s.Name, s.Address)
 		return nil
 	}
@@ -189,6 +192,20 @@ func status(ctx context.Context, args []string) error {
 }
 
 func printStatus(w io.Writer, s node.Status) error {
+	if s.Standalone {
+		table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		fmt.Fprintf(table, "Interface:\t%s\n\n", s.Name)
+		fmt.Fprintln(table, "PUBLIC KEY\tENDPOINT\tPOST-QUANTUM\tLAST HANDSHAKE\tSENT\tRECEIVED")
+		for _, p := range s.Peers {
+			endpoint := "unknown"
+			if p.Direct.IsValid() {
+				endpoint = p.Direct.String()
+			}
+			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, endpoint,
+				protection(p), lastHandshake(p), size(p.Sent), size(p.Received))
+		}
+		return table.Flush()
+	}
 	server := "connected"
 	if !s.Connected {
 		server = "not connected: " + s.Problem
@@ -213,23 +230,31 @@ func printStatus(w io.Writer, s node.Status) error {
 		fmt.Fprintf(table, "\nNAME\tADDRESS\tONLINE\tPATH\tPOST-QUANTUM\tLAST HANDSHAKE\tSENT\tRECEIVED\n")
 	}
 	for _, p := range s.Peers {
-		online, handshake := "no", "never"
+		online := "no"
 		if p.Online {
 			online = "yes"
 		}
-		if !p.LastHandshake.IsZero() {
-			handshake = time.Since(p.LastHandshake).Round(time.Second).String() + " ago"
-		}
-		protection := "no"
-		if p.PostQuantum {
-			protection = "active"
-		} else if p.PostQuantumRequired {
-			protection = "pending"
-		}
 		fmt.Fprintf(table, "%s\t%v\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			p.Name, p.Address, online, describePath(p), protection, handshake, size(p.Sent), size(p.Received))
+			p.Name, p.Address, online, describePath(p), protection(p), lastHandshake(p), size(p.Sent), size(p.Received))
 	}
 	return table.Flush()
+}
+
+func protection(p node.Peer) string {
+	if p.PostQuantum {
+		return "active"
+	}
+	if p.PostQuantumRequired {
+		return "pending"
+	}
+	return "no"
+}
+
+func lastHandshake(p node.Peer) string {
+	if p.LastHandshake.IsZero() {
+		return "never"
+	}
+	return time.Since(p.LastHandshake).Round(time.Second).String() + " ago"
 }
 
 func describePath(p node.Peer) string {
@@ -267,6 +292,9 @@ func ping(ctx context.Context, args []string) error {
 	s, err := node.GetStatus(ctx, *state)
 	if err != nil {
 		return err
+	}
+	if s.Standalone {
+		return errors.New("meshctl ping needs a mesh peer")
 	}
 	i := slices.IndexFunc(s.Peers, func(p node.Peer) bool { return p.Name == flags.Arg(0) })
 	if i < 0 {

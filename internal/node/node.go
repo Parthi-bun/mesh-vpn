@@ -98,7 +98,7 @@ func Run(ctx context.Context, config Config) error {
 	helpers.Go(func() { n.followServer(ctx) })
 	helpers.Go(func() { n.useRelay(ctx) })
 	helpers.Go(func() { n.savePaths(ctx) })
-	helpers.Go(func() { n.serveLocal(ctx, listener, stop) })
+	helpers.Go(func() { serveLocal(ctx, listener, n.log, n.status, stop) })
 	err = n.device.Run(ctx)
 	stop()
 	helpers.Wait()
@@ -287,9 +287,10 @@ func (n *node) update(network control.Network) {
 
 // Status describes a running node.
 type Status struct {
+	Standalone    bool           `json:"standalone,omitempty"` // A single tunnel, with no mesh server.
 	Name          string         `json:"name"`
 	Address       netip.Addr     `json:"address"`
-	Server        control.Server `json:"server"`
+	Server        control.Server `json:"server,omitzero"`
 	Connected     bool           `json:"connected"` // To the server.
 	Problem       string         `json:"problem,omitempty"`
 	Relay         bool           `json:"relay"`         // Whether there is a connection to it.

@@ -2,7 +2,10 @@
 
 package lab
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // interop checks everything that a working tunnel should do.
 func interop(t *testing.T, a, b *node) {
@@ -13,6 +16,16 @@ func interop(t *testing.T, a, b *node) {
 	transfer(t, a, b, transferOptions{reverse: true})
 	a.checkSessions(t, "initiator", 1)
 	b.checkSessions(t, "responder", 1)
+	for _, pair := range [][2]*node{{a, b}, {b, a}} {
+		local, remote := pair[0], pair[1]
+		if local.kind == mesh {
+			out := local.Run(t, meshctl, "status", "-state", local.statusDir)
+			if !strings.Contains(out, remote.public) || !strings.Contains(out, "POST-QUANTUM") ||
+				!strings.Contains(out, " no ") || strings.Contains(out, "never") {
+				t.Errorf("expected a live ordinary WireGuard session in status:\n%s", out)
+			}
+		}
+	}
 }
 
 // TestInterop covers every combination of implementation, role, outer IP version and
