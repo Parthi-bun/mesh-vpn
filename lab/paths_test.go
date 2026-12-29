@@ -303,3 +303,29 @@ func TestRelayRestart(t *testing.T) {
 	}
 	c.end(t, 10*time.Second)
 }
+
+// TestUnreachableAddresses has a laptop look for servers with many private addresses, during a
+// conversation with somebody else. Nobody in the laptop's own network has these addresses, but Linux
+// keeps every ping for a few seconds until it is sure. That mustn't hold up anything else.
+func TestUnreachableAddresses(t *testing.T) {
+	t.Parallel()
+	h := newHeadquarters(t)
+	laptop := h.joinFrom(t, h.internet.Join(t, netlab.PortRestricted), "laptop")
+	web := h.joinFrom(t, h.internet.Join(t, netlab.PortRestricted), "web")
+	var servers []*member
+	for i := range 3 {
+		computer := h.internet.Host(t)
+		for j := range 15 {
+			computer.Run(t, "ip", "address", "add", fmt.Sprintf("192.168.1.%d/32", 100+20*i+j), "dev", "lo")
+		}
+		servers = append(servers, h.joinFrom(t, computer, fmt.Sprintf("server-%d", i)))
+	}
+	c := h.startConversation(t, laptop, web)
+	laptop.mustConnectDirectly(t, web, 5*time.Second)
+	c.pause(t)
+	for _, server := range servers {
+		laptop.mustPing(t, server)
+	}
+	time.Sleep(5 * time.Second)
+	c.end(t, 200*time.Millisecond)
+}

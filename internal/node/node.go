@@ -206,15 +206,6 @@ func start(config Config) (*node, error) {
 	return n, nil
 }
 
-// listenUDP prefers the port that the node had before, which others may still use.
-func listenUDP(port uint16) (*net.UDPConn, error) {
-	conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: int(port)})
-	if err != nil && port != 0 {
-		return net.ListenUDP("udp", nil)
-	}
-	return conn, err
-}
-
 // save remembers the mesh for the next start. The node works without it, so a full disk is
 // no reason to stop.
 func (n *node) save() {
