@@ -1,0 +1,64 @@
+theory Membership
+begin
+
+// The coordinator controls the network. Nodes already have the correct
+// administrator public key. An unused join key reaches its intended node
+// privately and can be used once. Neither signing key is disclosed.
+builtins: signing
+
+rule Administrator:
+  [ Fr(~admin) ]
+  -->
+  [ !Admin(~admin), Out(pk(~admin)) ]
+
+rule Invite:
+  let id = pk(~join)
+      message = <'invite',id,~name>
+  in
+  [ !Admin(admin), Fr(~join), Fr(~name) ]
+  --[ Invited(pk(admin),id,~name) ]->
+  [ ToMember(~join), Out(<message,sign(message,admin)>) ]
+
+rule Claim:
+  let message = <'claim',~node,'pq'>
+  in
+  [ ToMember(join), Fr(~node) ]
+  --[ Claimed(pk(join),~node,'pq') ]->
+  [ Out(<message,sign(message,join)>) ]
+
+// A node joining before the upgrade signed a claim without the flag.
+// Both cases consume the same one-time permission.
+rule LegacyClaim:
+  let message = <'claim',~node,'legacy'>
+  in
+  [ ToMember(join), Fr(~node) ]
+  --[ Claimed(pk(join),~node,'legacy') ]->
+  [ Out(<message,sign(message,join)>) ]
+
+restriction Verification:
+  "All x y #i. Eq(x,y) @ i ==> x=y"
+
+rule Accept:
+  let invite = <'invite',id,name>
+      claim = <'claim',node,support>
+  in
+  [ !Admin(admin), In(<invite,sig1>), In(<claim,sig2>) ]
+  --[ Eq(verify(sig1,invite,pk(admin)),true),
+      Eq(verify(sig2,claim,id),true),
+      Accepted(pk(admin),id,name,node,support) ]->
+  [ ]
+
+lemma reaches_acceptance:
+  exists-trace
+  "Ex a id name n #i. Accepted(a,id,name,n,'pq') @ i"
+
+lemma membership_requires_both_signatures:
+  "All a id name n pq #i. Accepted(a,id,name,n,pq) @ i ==>
+     (Ex #j #k. Invited(a,id,name) @ j & Claimed(id,n,pq) @ k &
+       j < k & k < i)"
+
+lemma signed_capability:
+  "All a id name n pq #i #j.
+     Accepted(a,id,name,n,pq) @ i & Claimed(id,n,'pq') @ j ==> pq = 'pq'"
+
+end

@@ -132,6 +132,9 @@ func connectEveryPair(t *testing.T) map[pair]attempt {
 			continue
 		}
 		there, back := first[p.a].peer(t, second[p.b]), second[p.b].peer(t, first[p.a])
+		if !there.PostQuantum || !back.PostQuantum {
+			t.Errorf("%s and %s: missing post-quantum data session", p.a, p.b)
+		}
 		if there.Direct.IsValid() != back.Direct.IsValid() {
 			t.Errorf("%s and %s: only one of them uses a direct path", p.a, p.b)
 		}

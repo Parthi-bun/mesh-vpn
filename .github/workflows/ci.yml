@@ -39,6 +39,15 @@ jobs:
       - name: Fuzz briefly
         run: lab/fuzz.sh 20s
 
+  proofs:
+    name: Tamarin proofs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check WireGuard, the ML-KEM exchange and membership
+        run: formal/ci.sh
+
   lab:
     name: Lab (${{ matrix.name }})
     runs-on: ubuntu-24.04
@@ -51,6 +60,8 @@ jobs:
             args: -short
           - name: rekey under loss
             args: -run ^TestRekeyUnderLoss$
+          - name: mesh key refresh
+            args: -run ^TestMeshRefresh$
           - name: NAT matrix
             args: -run ^TestMatrix$ -rounds 20 -report "$GITHUB_STEP_SUMMARY"
     steps:

@@ -1,0 +1,117 @@
+theory Mesh
+begin
+
+// Authenticated first WireGuard session. Its transcript hash names one
+// exchange. We give the network even the contents of this first tunnel,
+// but not the ability to modify them while the exchange is taking place.
+// Each linear Offer or Answer is delivered at most once, or dropped.
+//
+// The KEM is ideal. An encapsulation is an opaque ciphertext containing
+// a fresh secret recoverable with the one-use decapsulation key.
+builtins: asymmetric-encryption, symmetric-encryption, hashing
+
+macros:
+  psk(z,t,a,b) = h(<'meshvpn WireGuard PSK ML-KEM-768 v1',z,t,a,b>),
+  key(p,x,y) = h(<'WireGuard',p,x,y>)
+
+rule Identity:
+  [ Fr(~sk) ]
+  -->
+  [ !Identity(pk(~sk),~sk), Out(pk(~sk)) ]
+
+restriction DistinctPeers:
+  "All a b #i. Pairing(a,b) @ i ==> not(a=b)"
+
+rule Bootstrap:
+  [ !Identity(a,sa), !Identity(b,sb), Fr(~t), Fr(~dk), Fr(~index) ]
+  --[ Pairing(a,b), Started(a,b,~t) ]->
+  [ Offer(a,b,~t,~index,pk(~dk)), Waiting(a,b,~t,~index,~dk),
+    Out(<a,b,~t,~index,pk(~dk)>) ]
+
+rule Encapsulate:
+  let p = psk(~z,t,a,b)
+      c = aenc(~z,ek)
+  in
+  [ Offer(a,b,t,index,ek), Fr(~z) ]
+  --[ ResponderPSK(a,b,t,p) ]->
+  [ Answer(a,b,t,index,c), Prepared(a,b,t,index,p), Out(<index,c>) ]
+
+rule Decapsulate:
+  let p = psk(adec(c,dk),t,a,b)
+  in
+  [ Waiting(a,b,t,index,dk), Answer(a,b,t,index,c), Fr(~x) ]
+  --[ InitiatorPSK(a,b,t,p) ]->
+  [ Initiated(a,b,t,p,~x), Out(<'init',a,b,index,~x>) ]
+
+// Abstract the second WireGuard handshake by its key confirmation
+// messages. The public index selects state and authenticates nothing.
+// x and y stand for the classical contributions. Both are disclosed.
+// The two confirmations represent the authenticated response and the
+// first authenticated transport message, not new wire formats.
+rule Respond:
+  let k = key(p,x,~y)
+  in
+  [ Prepared(a,b,t,index,p), In(<'init',a,b,index,x>), Fr(~y) ]
+  --[ Responded(a,b,t,k) ]->
+  [ Unconfirmed(a,b,t,k), Out(<~y,h(<'response',k>)>) ]
+
+rule AcceptInitiator:
+  let k = key(p,x,y)
+  in
+  [ Initiated(a,b,t,p,x), In(<y,h(<'response',k>)>), Fr(~data) ]
+  --[ AcceptedI(a,b,t,k), Key(k), Sent(a,b,t,~data) ]->
+  [ Out(h(<'transport',k>)), Out(senc(~data,h(<'i-to-r',k>))) ]
+
+rule AcceptResponder:
+  [ Unconfirmed(a,b,t,k), In(h(<'transport',k>)), Fr(~data) ]
+  --[ AcceptedR(a,b,t,k), Key(k), Sent(b,a,t,~data) ]->
+  [ Completed(a,b,t), Out(senc(~data,h(<'r-to-i',k>))) ]
+
+// No rule hands out the KEM decapsulation key, PSK or traffic keys.
+rule RevealLongTermKeys:
+  [ Completed(a,b,t), !Identity(a,sa), !Identity(b,sb) ]
+  --[ Revealed(a,b,t) ]->
+  [ Out(<sa,sb>) ]
+
+lemma completed_then_revealed:
+  exists-trace
+  "Ex a b t k #i #j #r.
+     AcceptedI(a,b,t,k) @ i & AcceptedR(a,b,t,k) @ j &
+     Revealed(a,b,t) @ r & i < j & j < r"
+
+lemma two_protected_sessions:
+  exists-trace
+  "Ex a b t u k l #i #j.
+     AcceptedR(a,b,t,k) @ i & AcceptedR(a,b,u,l) @ j &
+     i < j & not (t=u) & not (k=l)"
+
+lemma psk_agreement:
+  "All a b t p #i. InitiatorPSK(a,b,t,p) @ i ==>
+     (Ex #j. ResponderPSK(a,b,t,p) @ j & j < i)"
+
+lemma psk_secrecy [reuse]:
+  "All a b t p #i. ResponderPSK(a,b,t,p) @ i ==>
+     not (Ex #j. K(p) @ j)"
+
+lemma initiator_authentication:
+  "All a b t k #i. AcceptedI(a,b,t,k) @ i ==>
+     (Ex #j. Responded(a,b,t,k) @ j & j < i)"
+
+lemma responder_authentication:
+  "All a b t k #i. AcceptedR(a,b,t,k) @ i ==>
+     (Ex #j. AcceptedI(a,b,t,k) @ j & j < i)"
+
+lemma session_key_secrecy [reuse]:
+  "All k #i. Key(k) @ i ==>
+     not (Ex #j. K(k) @ j)"
+
+lemma forward_secrecy:
+  "All a b t k #i #r.
+     AcceptedR(a,b,t,k) @ i & Revealed(a,b,t) @ r & i < r ==>
+     not (Ex #j. K(k) @ j)"
+
+lemma recorded_traffic_secrecy:
+  "All a b t m #i. Sent(a,b,t,m) @ i ==>
+     not (Ex #j. K(m) @ j)"
+
+end
