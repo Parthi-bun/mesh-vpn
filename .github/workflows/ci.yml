@@ -27,8 +27,8 @@ jobs:
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - name: Module files are tidy
         run: go mod tidy -diff && go -C tools mod tidy -diff
-      - name: Build, including for macOS
-        run: go build ./... && GOOS=darwin go build ./...
+      - name: Build
+        run: go build ./...
       - name: Vet and staticcheck
         run: |
           go build -C tools -o "$RUNNER_TEMP/staticcheck" honnef.co/go/tools/cmd/staticcheck
@@ -38,6 +38,26 @@ jobs:
         run: go test -race ./...
       - name: Fuzz briefly
         run: lab/fuzz.sh 20s
+
+  macos:
+    name: macOS
+    runs-on: macos-15-intel # GitHub sometimes has none of the newer ones left.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - name: Vet and staticcheck
+        run: |
+          go build -C tools -o "$RUNNER_TEMP/staticcheck" honnef.co/go/tools/cmd/staticcheck
+          go vet -tags lab ./cmd/... ./internal/... ./lab/macos
+          "$RUNNER_TEMP/staticcheck" -tags lab ./cmd/... ./internal/... ./lab/macos
+      - name: Unit tests
+        run: go test -race ./...
+      - name: This Mac as a member of a mesh
+        run: lab/macos/run.sh
 
   proofs:
     name: Tamarin proofs
