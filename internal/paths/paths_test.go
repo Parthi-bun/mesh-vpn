@@ -319,6 +319,29 @@ func TestManyMoves(t *testing.T) {
 	})
 }
 
+// TestLateExternalAddress has a host without any network for a while, and then in one where the
+// relay works before everything else does. Without its external address, there is no direct path,
+// so the host has to ask again soon.
+func TestLateExternalAddress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(portRestricted), n.join(portRestricted)
+		n.start(a, b)
+		talk(a, b, 10*time.Second)
+		a.leaveRelay()
+		a.Moved()
+		n.setDrop(func(_, _ netip.AddrPort) bool { return true })
+		talk(a, b, 5*time.Second)
+		start := time.Now()
+		n.setDrop(func(from, _ netip.AddrPort) bool { return from == stunServer && time.Since(start) < 2*time.Second })
+		a.moveTo(portRestricted)
+		talk(a, b, 4*time.Second)
+		if to := b.Route(a.key).Direct; !isDirect(a, b) || to.Addr() != a.public {
+			t.Errorf("b sends to %v, but a is at %v now", to, a.public)
+		}
+	})
+}
+
 // TestIdle checks that nodes leave the network alone when there is nothing to say.
 func TestIdle(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

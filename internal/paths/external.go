@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"meshvpn/internal/probe"
@@ -18,6 +19,9 @@ const (
 	// externalInterval is how often to ask for the external address. It is less than the 30
 	// seconds after which some NATs would forget the socket and give it another port.
 	externalInterval = 20 * time.Second
+	// minExternalInterval is how long to wait after the first question without an answer, and then
+	// twice as long each time. A new network may need a moment until everything works.
+	minExternalInterval = time.Second
 
 	lookupTimeout = 5 * time.Second
 	stunAttempts  = 3
@@ -36,12 +40,11 @@ func (c *Conn) watchExternalAddress(ctx context.Context) {
 	for ctx.Err() == nil {
 		// If there is a reason to look again, the answer to the last question isn't worth
 		// waiting for. It may have been asked in a network that is gone.
-		attempt, giveUp := context.WithCancel(ctx)
+		here, giveUp := context.WithCancel(ctx)
 		var asking sync.WaitGroup
-		asking.Go(func() { c.findExternalAddress(attempt) })
+		asking.Go(func() { c.keepAsking(here) })
 		select {
 		case <-ctx.Done():
-		case <-time.After(externalInterval):
 		case <-c.lookAgain:
 		}
 		giveUp()
@@ -49,16 +52,38 @@ func (c *Conn) watchExternalAddress(ctx context.Context) {
 	}
 }
 
-func (c *Conn) findExternalAddress(ctx context.Context) {
+// keepAsking asks for the external address until ctx is cancelled, and more often as long as there
+// is no answer.
+func (c *Conn) keepAsking(ctx context.Context) {
+	retry := minExternalInterval
+	for ctx.Err() == nil {
+		interval := externalInterval
+		if c.findExternalAddress(ctx) {
+			retry = minExternalInterval
+		} else {
+			interval, retry = retry, min(2*retry, externalInterval)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(interval):
+		}
+	}
+}
+
+// findExternalAddress reports whether there was an answer.
+func (c *Conn) findExternalAddress(ctx context.Context) bool {
 	var asking sync.WaitGroup
+	var found atomic.Bool
 	for _, server := range c.findServer(ctx) {
 		asking.Go(func() {
 			if address := c.ask(ctx, server); address.IsValid() {
 				c.setExternal(address)
+				found.Store(true)
 			}
 		})
 	}
 	asking.Wait()
+	return found.Load()
 }
 
 // findServer returns up to one IPv4 and one IPv6 address of the STUN server.
