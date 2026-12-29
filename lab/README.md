@@ -60,16 +60,16 @@ These tests use the same commands as people do, starting with `meshctl admin ini
 
 `TestMatrix` and `TestMove` do everything once by default. After `./lab`, `-rounds 20` repeats it, and `-report FILE` writes down the measurements. Every round of the matrix has new networks.
 
-## How it is tested on a Mac
+## How it is tested on a real computer
 
-A Mac can't be divided into several, so the tests use the one that they run on. `macos/run.sh` starts a server and a second member next to it. That member has no network interface. It sends every packet back with the two addresses swapped, so whatever the Mac sends to it through the tunnel arrives at the Mac itself.
+Some things can't be tested in a namespace, such as names, which belong to the whole system. And a Mac can't be divided into several. So `local/run.sh` makes the computer that it runs on a member, and starts a server and a second member next to it. That member has no network interface. It sends every packet back with the two addresses swapped, so whatever the computer sends to it through the tunnel arrives at the computer itself.
 
-| Test | Situation |
-|---|---|
-| `TestMember` | The Mac joins, transfers some data, and leaves. |
-| `TestCrash` | `meshd` is killed during a connection. |
-| `TestConflict` | The Mac already has a route for the addresses of the mesh. |
-| `TestMove` | The Mac gets into another network. |
-| `TestNeighbour` | A computer on the same network, which isn't a member, sends packets to the Mac's address in the mesh, and in the name of a member. |
+| Test | On | Situation |
+|---|---|---|
+| `TestMember` | both | The computer joins, transfers some data, and leaves. |
+| `TestCrash` | both | `meshd` is killed during a connection. |
+| `TestConflict` | macOS | The computer already has a route for the addresses of the mesh. |
+| `TestMove` | macOS | The computer gets into another network. |
+| `TestNeighbour` | macOS | A computer on the same network, which isn't a member, sends packets to the address in the mesh, and in the name of a member. |
 
-The first three also compare the Mac's interfaces, routes and firewall rules with those from before. The neighbour is simulated with a pair of `feth` interfaces, the two ends of a virtual cable, which macOS has for its own tests.
+The first three also compare the interfaces, routes, firewall rules and DNS settings with those from before. The neighbour is simulated with a pair of `feth` interfaces, the two ends of a virtual cable, which macOS has for its own tests.

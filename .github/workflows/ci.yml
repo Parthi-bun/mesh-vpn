@@ -36,6 +36,8 @@ jobs:
           "$RUNNER_TEMP/staticcheck" -tags lab ./...
       - name: Unit tests
         run: go test -race ./...
+      - name: This computer as a member of a mesh
+        run: lab/local/run.sh
       - name: Fuzz briefly
         run: lab/fuzz.sh 20s
 
@@ -52,12 +54,12 @@ jobs:
       - name: Vet and staticcheck
         run: |
           go build -C tools -o "$RUNNER_TEMP/staticcheck" honnef.co/go/tools/cmd/staticcheck
-          go vet -tags lab ./cmd/... ./internal/... ./lab/macos
-          "$RUNNER_TEMP/staticcheck" -tags lab ./cmd/... ./internal/... ./lab/macos
+          go vet -tags lab ./cmd/... ./internal/... ./lab/local
+          "$RUNNER_TEMP/staticcheck" -tags lab ./cmd/... ./internal/... ./lab/local
       - name: Unit tests
         run: go test -race ./...
-      - name: This Mac as a member of a mesh
-        run: lab/macos/run.sh
+      - name: This computer as a member of a mesh
+        run: lab/local/run.sh
 
   proofs:
     name: Tamarin proofs

@@ -1,6 +1,6 @@
 //go:build lab
 
-package macos
+package local
 
 import (
 	"encoding/binary"

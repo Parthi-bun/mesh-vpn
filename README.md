@@ -77,10 +77,10 @@ Unit tests also run directly on macOS:
 go test -race ./...
 ```
 
-The following test is only for a Mac. For half a minute, it makes the Mac a member of a small mesh. It checks that connections work, that a computer on the same network can't get in, and that nothing is left after a crash. It asks for your password, because this needs root. Don't run it while the Mac shares its internet connection, which the test would interrupt.
+The following test makes your own computer a member of a small mesh, for half a minute. It checks that connections and names work, and that nothing is left after a crash. On a Mac, it also checks that a computer on the same network can't get in. It asks for your password, because this needs root. Don't run it while a Mac shares its internet connection, which the test would interrupt.
 
 ```bash
-lab/macos/run.sh
+lab/local/run.sh
 ```
 
 The lab tests run `meshd` against the Linux kernel's WireGuard and `wireguard-go`, in both roles, over IPv4 and IPv6, with and without a preshared key. They also cover floods, roaming, wrong keys and rekeying on a lossy network:

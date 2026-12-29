@@ -1,7 +1,7 @@
 //go:build lab
 
-// Package macos tests the parts of the VPN that are different on a Mac. Start it with run.sh.
-package macos
+// Package local tests the VPN on the computer that it runs on. Start it with run.sh.
+package local
 
 import (
 	"context"
@@ -15,12 +15,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"meshvpn/internal/control"
 	"meshvpn/internal/device"
+	"meshvpn/internal/names"
 	"meshvpn/internal/node"
 )
 
@@ -29,7 +31,7 @@ var programs = flag.String("programs", "", "`directory` with the programs to tes
 func TestMain(m *testing.M) {
 	flag.Parse()
 	if *programs == "" || os.Geteuid() != 0 {
-		fmt.Fprintln(os.Stderr, "start these tests with lab/macos/run.sh")
+		fmt.Fprintln(os.Stderr, "start these tests with lab/local/run.sh")
 		os.Exit(1)
 	}
 	os.Exit(m.Run())
@@ -52,6 +54,13 @@ func run(t *testing.T, name string, args ...string) string {
 	return out
 }
 
+// linesWith returns the lines that contain a certain text.
+func linesWith(text, lines string) []string {
+	return slices.DeleteFunc(slices.Collect(strings.Lines(lines)), func(line string) bool {
+		return !strings.Contains(line, text)
+	})
+}
+
 // eventually repeats a check until it succeeds.
 func eventually(t *testing.T, timeout time.Duration, check func() error) {
 	t.Helper()
@@ -66,9 +75,7 @@ func eventually(t *testing.T, timeout time.Duration, check func() error) {
 	}
 }
 
-const meshNetwork = "10.90.0.0/16" // This is the default of meshctl.
-
-// mesh has two members: this Mac, and a mirror inside the test.
+// mesh has two members: this computer, and a mirror inside the test.
 type mesh struct {
 	dir         string
 	own, mirror netip.Addr
@@ -111,7 +118,7 @@ func newMesh(t *testing.T) *mesh {
 		}
 	})
 	up := exec.Command(filepath.Join(*programs, "meshctl"), "up", "-state", m.state())
-	up.Stdin = strings.NewReader(meshURL.FindString(admin("invite", "mac")))
+	up.Stdin = strings.NewReader(meshURL.FindString(admin("invite", "local")))
 	out, err := up.CombinedOutput()
 	if err != nil {
 		t.Fatalf("meshctl up: %v\n%s", err, out)
@@ -198,8 +205,8 @@ func (m *mesh) startMirror(t *testing.T, joinKey string) {
 }
 
 // mirror stands in for the network interface of the other member. It returns all packets with
-// their two addresses swapped. So whatever this Mac sends to the other member comes back as if
-// that one had sent it, and the Mac talks to itself through two members, in both directions.
+// their two addresses swapped. So whatever this computer sends to the other member comes back as
+// if that one had sent it, and it talks to itself through two members, in both directions.
 // Checksums stay valid, because they don't depend on the order of the addresses.
 type mirror struct {
 	packets chan []byte
@@ -235,64 +242,33 @@ func (m *mirror) Read(b []byte) (int, error) {
 
 func (m *mirror) Close() error { m.close(); return nil }
 
-// interfaceName returns the name of the network interface with this Mac's mesh address.
-func (m *mesh) interfaceName(t *testing.T) string {
-	t.Helper()
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, i := range interfaces {
-		addresses, err := i.Addrs()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, a := range addresses {
-			if prefix, err := netip.ParsePrefix(a.String()); err == nil && prefix.Addr() == m.own {
-				return i.Name
-			}
-		}
-	}
-	t.Fatalf("no interface has the address %v", m.own)
-	return ""
-}
-
-func ping(address netip.Addr) error {
-	_, err := try("ping", "-n", "-c", "1", "-t", "2", address.String())
+// ping sends a packet to a computer, which may be given as an address or a name.
+func ping(host string) error {
+	_, err := try("ping", append(slices.Clone(pingOptions), "-c", "1", host)...)
 	return err
 }
 
+// mustPing requires that the other member can be reached, and by its name as well.
 func (m *mesh) mustPing(t *testing.T) {
 	t.Helper()
-	eventually(t, 15*time.Second, func() error { return ping(m.mirror) })
+	eventually(t, 15*time.Second, func() error {
+		status, err := node.GetStatus(t.Context(), m.state())
+		if err != nil || !status.Relay || len(status.Peers) != 1 || !status.Peers[0].Online {
+			return fmt.Errorf("the other member isn't online: %+v (error: %v)", status, err)
+		}
+		return nil
+	})
+	if err := ping(m.mirror.String()); err != nil {
+		t.Error(err)
+	}
+	// The system may need a moment until it has taken in the new settings.
+	eventually(t, 5*time.Second, func() error { return ping("mirror." + names.Domain) })
 }
 
 // kill ends meshd in a way that leaves it no time to clean up.
 func (m *mesh) kill(t *testing.T) {
 	t.Helper()
 	run(t, "pkill", "-KILL", "-f", "meshd -state "+m.state())
-}
-
-var (
-	tokenAge    = regexp.MustCompile(`\d+ days \d+:\d+:\d+`)
-	meshAnchors = regexp.MustCompile(`com\.apple/meshvpn\.\S+`)
-)
-
-// traces lists what the VPN changes in the system.
-func traces(t *testing.T) string {
-	t.Helper()
-	found := []string{run(t, "ifconfig", "-l")}
-	for line := range strings.Lines(run(t, "netstat", "-rn", "-f", "inet")) {
-		if strings.Contains(line, "utun") { // Other routes come and go.
-			found = append(found, line)
-		}
-	}
-	found = append(found, tokenAge.ReplaceAllString(run(t, "pfctl", "-s", "References"), ""))
-	for _, anchor := range meshAnchors.FindAllString(run(t, "pfctl", "-a", "com.apple", "-s", "Anchors"), -1) {
-		// The name of an anchor stays, but without rules it has no effect.
-		found = append(found, run(t, "pfctl", "-q", "-a", anchor, "-s", "rules"))
-	}
-	return strings.Join(found, "")
 }
 
 var errStillThere = errors.New("something is left")
