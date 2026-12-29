@@ -170,6 +170,23 @@ func (l *lan) leaks(t *testing.T, member netip.Addr) bool {
 	})
 }
 
+// subscribes has a program on this Mac subscribe to a multicast group, and reports whether the
+// network hears of it. Otherwise, switches would soon stop sending the group's packets to this Mac.
+func (l *lan) subscribes(t *testing.T, group netip.Addr) bool {
+	t.Helper()
+	end, err := net.InterfaceByName(ownEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l.sees(t, group.AsSlice(), func() {
+		subscriber, err := net.ListenMulticastUDP("udp4", end, net.UDPAddrFromAddrPort(netip.AddrPortFrom(group, 9000)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { subscriber.Close() })
+	})
+}
+
 func checksum(header []byte) uint16 {
 	var sum uint32
 	for i := 0; i < len(header); i += 2 {
@@ -219,6 +236,9 @@ func TestNeighbour(t *testing.T) {
 	run(t, "pfctl", "-f", "/etc/pf.conf")
 	mustBeProtected("after pf has read its configuration again")
 	m.mustPing(t)
+	if !l.subscribes(t, netip.MustParseAddr("239.7.8.9")) {
+		t.Error("the network doesn't hear of a subscription to a multicast group")
+	}
 
 	// Without the rules, all of these packets arrive. So nothing else has kept them away.
 	run(t, "pfctl", "-a", "com.apple/meshvpn."+m.own.String(), "-F", "rules")

@@ -25,7 +25,11 @@ const systemAnchor = `anchor "com.apple/*"`
 // to come from a member. Packets for members can only leave through the tunnel, even if another
 // network has a route for them that looks better. Programs on this computer may use the addresses
 // among themselves, which happens on lo0.
+//
+// The first rule has nothing to do with the mesh. Once pf is on, it drops all packets with options
+// that no rule allows. Among them are the reports by which a computer subscribes to multicast.
 const rules = `
+pass inet proto igmp all no state allow-opts
 pass in quick on lo0 inet from %[3]v to any no state
 block drop in quick on ! %[1]s inet from any to %[2]v
 block drop in quick on ! %[1]s inet from %[3]v to any
