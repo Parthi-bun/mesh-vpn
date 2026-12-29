@@ -92,6 +92,15 @@ func (v *view) others() []membership.Member {
 	return others
 }
 
+// addresses returns the address of every member, this node included, by name.
+func (v *view) addresses() map[string]netip.Addr {
+	addresses := make(map[string]netip.Addr)
+	for _, member := range v.roster.Members() {
+		addresses[member.Name] = member.Address.Addr()
+	}
+	return addresses
+}
+
 // keys returns the public keys of the others.
 func (v *view) keys() []noise.PublicKey {
 	var keys []noise.PublicKey

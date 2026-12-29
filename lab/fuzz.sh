@@ -22,6 +22,7 @@ readonly targets=(
 	coordinator:FuzzRequests
 	device:FuzzReceive
 	filter:FuzzIncoming
+	names:FuzzAnswer
 	node:FuzzUpdate
 	packet:FuzzParse
 	pq:FuzzMessages

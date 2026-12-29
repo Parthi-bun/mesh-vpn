@@ -56,6 +56,9 @@ type Config struct {
 	MTU int
 	// OpenTUN creates the network interface with the node's address.
 	OpenTUN func(address netip.Prefix) (device.TUN, error)
+	// SetMembers receives the address of every member, this node included, by name. It is called
+	// before OpenTUN, and again after every change. It may be nil.
+	SetMembers func(map[string]netip.Addr)
 	// WatchNetwork calls changed when this computer gets into another network or wakes up, until
 	// ctx is cancelled. If it is nil, the operating system is asked.
 	WatchNetwork WatchNetwork
@@ -75,6 +78,8 @@ type node struct {
 	filter   *filter.Filter
 	log      *slog.Logger
 	stay     atomic.Pointer[stay]
+	// setMembers is the function from the Config, or one that does nothing.
+	setMembers func(map[string]netip.Addr)
 
 	mu        sync.Mutex
 	view      *view
@@ -102,6 +107,9 @@ func newStay(ctx context.Context) *stay {
 func Run(ctx context.Context, config Config) error {
 	if config.WatchNetwork == nil {
 		config.WatchNetwork = netwatch.Watch
+	}
+	if config.SetMembers == nil {
+		config.SetMembers = func(map[string]netip.Addr) {}
 	}
 	unlock, err := lock(config.Dir)
 	if err != nil {
@@ -140,7 +148,7 @@ func start(config Config) (*node, error) {
 	if err != nil {
 		return nil, err
 	}
-	n := &node{dir: config.Dir, identity: i, log: config.Log}
+	n := &node{dir: config.Dir, identity: i, log: config.Log, setMembers: config.SetMembers}
 	n.view, err = newView(i.Admin, i.Membership)
 	if err != nil {
 		return nil, fmt.Errorf("own membership: %w", err)
@@ -152,6 +160,7 @@ func start(config Config) (*node, error) {
 		last = memory{}
 	}
 	n.view.restore(last)
+	n.setMembers(n.view.addresses())
 
 	address := n.view.self.Address
 	n.filter = filter.New(address.Addr())
@@ -336,6 +345,7 @@ func (n *node) update(network control.Network) {
 	if err := n.device.SetPeers(n.view.peers(n.paths.StandIn)); err != nil {
 		n.log.Error("can't update the tunnel", "error", err)
 	}
+	n.setMembers(n.view.addresses())
 	n.save()
 }
 

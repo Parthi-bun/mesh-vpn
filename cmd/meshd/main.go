@@ -30,6 +30,7 @@ import (
 	"meshvpn/internal/config"
 	"meshvpn/internal/device"
 	"meshvpn/internal/firewall"
+	"meshvpn/internal/names"
 	"meshvpn/internal/node"
 	"meshvpn/internal/tun"
 )
@@ -75,23 +76,27 @@ func run(ctx context.Context, args []string) error {
 	if *statusDir != "" {
 		return errors.New("-status-dir requires -config")
 	}
+	members := new(names.Server)
 	return node.Run(ctx, node.Config{
-		Dir: *state,
-		MTU: *mtu,
+		Dir:        *state,
+		MTU:        *mtu,
+		SetMembers: members.SetMembers,
 		OpenTUN: func(address netip.Prefix) (device.TUN, error) {
-			return openProtected(*name, *mtu, address, log)
+			return openMeshTUN(*name, *mtu, address, members, log)
 		},
 		Log: log,
 	})
 }
 
-// protectedTUN is a TUN device whose address can't be reached in any other way.
-type protectedTUN struct {
+// meshTUN is a TUN device that leads to a mesh. Nobody can reach its address in any other way,
+// and programs on this computer can use the names of the other members.
+type meshTUN struct {
 	*tun.Device
 	protection *firewall.Protection
+	members    *names.Server
 }
 
-func openProtected(name string, mtu int, address netip.Prefix, log *slog.Logger) (device.TUN, error) {
+func openMeshTUN(name string, mtu int, address netip.Prefix, members *names.Server, log *slog.Logger) (device.TUN, error) {
 	tunnel, err := tun.Create(name)
 	if err != nil {
 		return nil, err
@@ -105,11 +110,14 @@ func openProtected(name string, mtu int, address netip.Prefix, log *slog.Logger)
 		return nil, errors.Join(err, tunnel.Close(), protection.Remove())
 	}
 	log.Info("network interface is up", "interface", tunnel.Name(), "address", address, "mtu", mtu)
-	return protectedTUN{tunnel, protection}, nil
+	if err := members.Start(tunnel.Name(), address.Addr()); err != nil {
+		log.Warn("the other members can only be reached by address, not by name", "error", err)
+	}
+	return meshTUN{tunnel, protection, members}, nil
 }
 
-func (t protectedTUN) Close() error {
-	return errors.Join(t.Device.Close(), t.protection.Remove())
+func (t meshTUN) Close() error {
+	return errors.Join(t.members.Close(), t.Device.Close(), t.protection.Remove())
 }
 
 // runAlone runs a tunnel without a mesh.

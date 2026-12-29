@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -125,6 +127,7 @@ type testNode struct {
 	dir     string
 	address netip.Addr
 	tun     *fakeTUN
+	members atomic.Pointer[map[string]netip.Addr] // By name.
 	// moves tells the node that it is in another network now, and for how long it was asleep.
 	moves chan time.Duration
 	stop  func()
@@ -163,6 +166,7 @@ func (n *testNode) start() {
 			Dir:          n.dir,
 			MTU:          1420,
 			OpenTUN:      func(netip.Prefix) (device.TUN, error) { return n.tun, nil },
+			SetMembers:   func(members map[string]netip.Addr) { n.members.Store(&members) },
 			WatchNetwork: n.watchNetwork,
 			Log:          slog.New(slog.DiscardHandler),
 		})
@@ -184,6 +188,18 @@ func (n *testNode) watchNetwork(ctx context.Context, changed func(slept time.Dur
 		case slept := <-n.moves:
 			changed(slept)
 		}
+	}
+}
+
+// mustKnow requires that the node knows the names of certain members, and no others.
+func (n *testNode) mustKnow(members map[string]*testNode) {
+	n.Helper()
+	want := make(map[string]netip.Addr)
+	for name, member := range members {
+		want[name] = member.address
+	}
+	if got := *n.members.Load(); !maps.Equal(got, want) {
+		n.Errorf("the node knows the names %v, want %v", got, want)
 	}
 }
 
@@ -416,6 +432,7 @@ func TestServerAway(t *testing.T) {
 		n.stop()
 		n.start()
 		n.waitUntil("it has started without the server", offline)
+		n.mustKnow(map[string]*testNode{"laptop": laptop, "web": web})
 	}
 	laptop.mustReach(web, 1000, 53)
 	laptop.mustNotReach(web, 1000, 54)
@@ -522,9 +539,11 @@ func TestRevoked(t *testing.T) {
 	web.waitUntil("it knows everything", func(s Status) bool { return hasPeers(1)(s) && hasPolicy(1)(s) })
 	laptop.waitUntil("it knows the other", hasPeers(1))
 	laptop.mustReach(web, 1000, 53)
+	web.mustKnow(map[string]*testNode{"laptop": laptop, "web": web})
 
 	m.setPolicy(policy.Policy{Version: 2, Rules: allowDNS, Revoked: []membership.ID{key.Invite.Public()}})
 	web.waitUntil("the laptop is gone", hasPeers(0))
+	web.mustKnow(map[string]*testNode{"web": web})
 	laptop.mustNotReach(web, 1000, 53)
 	laptop.waitUntil("it is refused by the server", func(s Status) bool { return !s.Connected })
 }
