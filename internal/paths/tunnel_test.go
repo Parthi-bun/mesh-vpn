@@ -146,15 +146,52 @@ func TestHealthyTunnel(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 		for _, ends := range [][2]*tunnel{{a, b}, {b, a}} {
-			p := ends[0].peers.Load().byKey[ends[1].key]
-			p.mu.Lock()
-			if !p.distrustUntil.IsZero() {
+			if ends[0].distrusts(ends[1]) {
 				t.Error("a direct path that works is distrusted")
 			}
-			p.mu.Unlock()
 			if got := len(ends[0].arrived); got != 600 {
 				t.Errorf("%d of 600 packets have arrived", got)
 			}
 		}
 	})
+}
+
+// TestOutage has a laptop without any network for a while, and then in another one. In between,
+// the tunnel tries one handshake after the other. Nobody may blame the new path for that.
+func TestOutage(t *testing.T) {
+	for _, outage := range []time.Duration{25 * time.Second, 30 * time.Second, 35 * time.Second} {
+		synctest.Test(t, func(t *testing.T) {
+			n := newInternet(t)
+			a, b := n.connectTunnels(portRestricted, portRestricted)
+			exchange := func(duration time.Duration) {
+				for start := time.Now(); time.Since(start) < duration; time.Sleep(200 * time.Millisecond) {
+					a.sendPacket(b)
+					b.sendPacket(a)
+				}
+			}
+			exchange(30 * time.Second)
+			a.leaveRelay()
+			a.Moved()
+			n.setDrop(func(_, _ netip.AddrPort) bool { return true })
+			exchange(outage)
+			n.setDrop(nil)
+			a.moveTo(portRestricted)
+			exchange(10 * time.Second)
+			if !isDirect(a.host, b.host) {
+				t.Errorf("after %v: there is no direct path", outage)
+			}
+			if a.distrusts(b) || b.distrusts(a) {
+				t.Errorf("after %v: a direct path that works is distrusted", outage)
+			}
+		})
+	}
+}
+
+// distrusts reports whether the tunnel's datagrams for a peer also take the relay, because the
+// direct path doesn't seem to work for them.
+func (t *tunnel) distrusts(peer *tunnel) bool {
+	p := t.peers.Load().byKey[peer.key]
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.distrustUntil.IsZero()
 }

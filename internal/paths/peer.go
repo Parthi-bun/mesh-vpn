@@ -290,7 +290,6 @@ func (p *peer) moved() {
 			path.lastAnswer = now // This candidate gets a new chance, because it may work from here.
 		}
 	}
-	p.lastHandshake, p.distrustUntil = time.Time{}, time.Time{} // These were about the old network.
 	if p.awake(now) {
 		p.searchNow(now)
 		p.step()
@@ -336,10 +335,12 @@ func (p *peer) noteNetwork(network probe.Network, now time.Time) {
 }
 
 // questionPaths has all paths prove themselves again, because one of the two nodes has moved.
+// What the tunnel's handshakes have shown was about the old network as well.
 func (p *peer) questionPaths(now time.Time) {
 	for _, path := range p.paths {
 		path.question(now)
 	}
+	p.lastHandshake, p.distrustUntil = time.Time{}, time.Time{}
 }
 
 // noteHandshake finds out whether the tunnel works, by how often it needs a handshake.
