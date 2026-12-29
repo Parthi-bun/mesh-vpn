@@ -117,6 +117,8 @@ type Device struct {
 	peers      atomic.Pointer[peerTable]
 	indices    indexTable
 	handshakes chan handshakeMessage
+	// slept is for how many nanoseconds the computer was asleep since the device was created.
+	slept atomic.Int64
 
 	// mu is held while peers are replaced, started or stopped.
 	mu      sync.Mutex
@@ -242,6 +244,15 @@ func (d *Device) Peers() []PeerStatus {
 		all = append(all, p.status())
 	}
 	return all
+}
+
+// Slept tells the device that the computer was asleep, and for how long. Go's clock doesn't
+// notice, but the peers have grown tired of waiting, and may have forgotten their sessions.
+func (d *Device) Slept(duration time.Duration) {
+	d.slept.Add(int64(duration))
+	for _, p := range d.peers.Load().byKey {
+		p.woke()
+	}
 }
 
 // Run carries traffic until ctx is cancelled, which is not an error, or until the

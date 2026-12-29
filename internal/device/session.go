@@ -42,6 +42,7 @@ type session struct {
 	control   bool // Set before publication. These sessions never enter the keyring.
 	initiator bool // Whether this node started the handshake.
 	created   time.Time
+	sleptThen int64 // The device's slept when the session was created.
 
 	// Each side picks the index that the other puts in its messages.
 	localIndex  uint32
@@ -65,6 +66,7 @@ func newSession(p *peer, keys noise.SessionKeys, localIndex, remoteIndex uint32,
 		peer:        p,
 		initiator:   initiator,
 		created:     time.Now(),
+		sleptThen:   p.device.slept.Load(),
 		localIndex:  localIndex,
 		remoteIndex: remoteIndex,
 		send:        newAEAD(keys.Send),
@@ -81,7 +83,11 @@ func newAEAD(key [noise.KeySize]byte) cipher.AEAD {
 	return aead
 }
 
-func (s *session) age() time.Duration { return time.Since(s.created) }
+// age is how old the session is for the peer, whose clock went on while this computer was
+// asleep. Go's clock didn't.
+func (s *session) age() time.Duration {
+	return time.Since(s.created) + time.Duration(s.peer.device.slept.Load()-s.sleptThen)
+}
 
 // canSend reports whether the session may still encrypt messages.
 func (s *session) canSend() bool {

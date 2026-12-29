@@ -109,6 +109,23 @@ func (p *peer) start() {
 	}
 }
 
+// woke is the event that the computer was asleep. Nothing that was sent before will be answered
+// any more, so whatever waits for an answer starts over.
+func (p *peer) woke() {
+	if !p.begin() {
+		return
+	}
+	defer p.mu.Unlock()
+	unanswered := p.timers.retryHandshake.pending() || p.timers.replaceSession.pending()
+	if s := p.keys.current; s != nil && s.age() >= forgetKeysAfter {
+		p.forgetKeys() // Its timer stood still as well.
+	}
+	if unanswered {
+		p.lastHandshakeSent = time.Time{}
+		p.startHandshake()
+	}
+}
+
 // stop is the event that the device has stopped, or that the peer has been removed.
 // There are no events after it.
 func (p *peer) stop() {
