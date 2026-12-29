@@ -121,10 +121,10 @@ func (s *store) claim(ctx context.Context, admin signed.PublicKey, id membership
 	err = s.transaction(ctx, func(tx *sql.Tx) error {
 		var encodedInvite string
 		var expires int64
-		var usedBy sql.NullString
+		var previous sql.NullString
 		var usedHash []byte
-		err := tx.QueryRowContext(ctx, `SELECT invite, expires, public_key, token_hash FROM invites WHERE id = ?`, id.String()).
-			Scan(&encodedInvite, &expires, &usedBy, &usedHash)
+		err := tx.QueryRowContext(ctx, `SELECT invite, expires, claim, token_hash FROM invites WHERE id = ?`, id.String()).
+			Scan(&encodedInvite, &expires, &previous, &usedHash)
 		if errors.Is(err, sql.ErrNoRows) {
 			return errUnknown
 		}
@@ -138,8 +138,13 @@ func (s *store) claim(ctx context.Context, admin signed.PublicKey, id membership
 		if err != nil {
 			return errUnknown
 		}
-		if usedBy.Valid {
-			if usedBy.String == member.PublicKey.String() && string(usedHash) == string(tokenHash) {
+		if previous.Valid {
+			// A retry must agree on post-quantum support as well as the node's key.
+			var original signed.Document
+			if err := json.Unmarshal([]byte(previous.String), &original); err != nil {
+				return err
+			}
+			if original.Equal(claim) && string(usedHash) == string(tokenHash) {
 				return nil
 			}
 			return errUsed

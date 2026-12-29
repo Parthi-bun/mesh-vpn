@@ -20,7 +20,9 @@ import (
 	"meshvpn/internal/control"
 	"meshvpn/internal/coordinator"
 	"meshvpn/internal/device"
+	"meshvpn/internal/jsonfile"
 	"meshvpn/internal/membership"
+	"meshvpn/internal/noise"
 	"meshvpn/internal/policy"
 	"meshvpn/internal/signed"
 )
@@ -285,7 +287,11 @@ func TestMesh(t *testing.T) {
 	laptop, phone, web := m.join("laptop", "10.90.0.1/16"), m.join("phone", "10.90.0.2/16"), m.join("web", "10.90.0.3/16")
 	nodes := []*testNode{laptop, phone, web}
 	for _, n := range nodes {
-		n.waitUntil("it knows the others", hasPeers(2))
+		n.waitUntil("both tunnels require post-quantum keys", func(s Status) bool {
+			return hasPeers(2)(s) && !slices.ContainsFunc(s.Peers, func(p Peer) bool {
+				return !p.PostQuantumRequired || p.PostQuantum
+			})
+		})
 	}
 	laptop.mustNotReach(web, 1000, 53) // Nothing is allowed without a policy.
 
@@ -304,8 +310,50 @@ func TestMesh(t *testing.T) {
 	}
 	laptop.waitUntil("it shows the tunnels", func(s Status) bool {
 		return s.Name == "laptop" && s.Peers[0].Name == "phone" && s.Peers[1].Name == "web" &&
-			s.Peers[1].Online && !s.Peers[1].LastHandshake.IsZero() && s.Peers[1].Received > 0
+			s.Peers[1].Online && !s.Peers[1].LastHandshake.IsZero() && s.Peers[1].Received > 0 &&
+			s.Peers[0].PostQuantum && s.Peers[1].PostQuantum
 	})
+}
+
+// TestLegacyClaim finishes a join started before nodes advertised ML-KEM. The
+// original claim stays on disk and both nodes agree to use ordinary WireGuard.
+func TestLegacyClaim(t *testing.T) {
+	t.Parallel()
+	m := newMesh(t)
+	key := m.invite("old", "10.90.0.1/16")
+	old := &testNode{T: t, dir: newDir(t), address: netip.MustParseAddr("10.90.0.1")}
+	i, err := prepareIdentity(old.dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := noise.NewIdentity(noise.PrivateKey(i.PrivateKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i.Membership.Claim, err = signed.Sign(key.Invite, "claim v1", json.RawMessage(`{"publicKey":"`+own.PublicKey().String()+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := jsonfile.Write(filepath.Join(old.dir, identityFile), i); err != nil {
+		t.Fatal(err)
+	}
+	if err := Join(t.Context(), old.dir, key); err != nil {
+		t.Fatal(err)
+	}
+	old.start()
+	web := m.join("web", "10.90.0.2/16")
+	m.setPolicy(policy.Policy{Version: 1, Rules: allowDNS})
+	for _, n := range []*testNode{old, web} {
+		n.waitUntil("it knows everything", func(s Status) bool { return hasPeers(1)(s) && hasPolicy(1)(s) })
+	}
+	old.mustReach(web, 1000, 53)
+	web.mustReach(old, 53, 1000)
+	for _, n := range []*testNode{old, web} {
+		n.waitUntil("it shows an ordinary WireGuard session", func(s Status) bool {
+			p := s.Peers[0]
+			return !p.LastHandshake.IsZero() && !p.PostQuantumRequired && !p.PostQuantum
+		})
+	}
 }
 
 // TestPolicyChange withdraws one permission while two are in use.
@@ -356,6 +404,11 @@ func TestServerAway(t *testing.T) {
 	}
 	laptop.mustReach(web, 1000, 53)
 	laptop.mustNotReach(web, 1000, 54)
+	for _, n := range []*testNode{laptop, web} {
+		n.waitUntil("it remembered post-quantum support", func(s Status) bool {
+			return s.Peers[0].PostQuantumRequired && s.Peers[0].PostQuantum
+		})
+	}
 
 	m.serve(m.coordinator.Handler(m.server.Fingerprint))
 	laptop.waitUntil("it is connected again", hasPeers(1))

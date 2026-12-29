@@ -269,6 +269,12 @@ func TestInvitesWorkOnce(t *testing.T) {
 	guess := laptop
 	guess.token = control.Token{1}
 	s.expectRefusal("same node, another token", s.join(guess), http.StatusConflict)
+	legacy, err := signed.Sign(laptop.inviteKey, "claim v1", json.RawMessage(`{"publicKey":"`+laptop.key.String()+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.client.Join(t.Context(), laptop.inviteKey.Public(), legacy, laptop.token)
+	s.expectRefusal("same node and token, different claim", err, http.StatusConflict)
 	stranger := node{inviteKey: signed.GenerateKey()}
 	s.expectRefusal("made-up invite", s.join(stranger), http.StatusForbidden)
 	again := s.mustInvite("phone", "10.90.0.3/16")
@@ -363,7 +369,7 @@ func TestRecord(t *testing.T) {
 func TestPaddedClaim(t *testing.T) {
 	s := start(t)
 	n := s.mustInvite("laptop", "10.90.0.1/16")
-	claim, err := signed.Sign(n.inviteKey, "claim v1", json.RawMessage(`{"publicKey":"`+n.key.String()+`"}`))
+	claim, err := signed.Sign(n.inviteKey, "claim v1", json.RawMessage(`{"publicKey":"`+n.key.String()+`","postQuantum":true}`))
 	if err != nil {
 		t.Fatal(err)
 	}

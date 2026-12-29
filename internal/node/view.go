@@ -101,15 +101,22 @@ func (v *view) keys() []noise.PublicKey {
 	return keys
 }
 
+// Membership fixes the mode for the life of the tunnel. A timeout or an absent
+// server can't turn off protection that both nodes signed up for.
+func (v *view) requiresPostQuantum(peer membership.Member) bool {
+	return v.self.PostQuantum && peer.PostQuantum
+}
+
 // peers returns the configuration of the tunnel, given how it has to call each peer.
 func (v *view) peers(endpoint func(noise.PublicKey) netip.AddrPort) []device.PeerConfig {
 	var peers []device.PeerConfig
 	for _, member := range v.others() {
 		address := member.Address.Addr()
 		peers = append(peers, device.PeerConfig{
-			PublicKey:  member.PublicKey,
-			AllowedIPs: []netip.Prefix{netip.PrefixFrom(address, address.BitLen())},
-			Endpoint:   endpoint(member.PublicKey),
+			PublicKey:   member.PublicKey,
+			PostQuantum: v.requiresPostQuantum(member),
+			AllowedIPs:  []netip.Prefix{netip.PrefixFrom(address, address.BitLen())},
+			Endpoint:    endpoint(member.PublicKey),
 		})
 	}
 	return peers

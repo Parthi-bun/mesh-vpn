@@ -210,7 +210,7 @@ func printStatus(w io.Writer, s node.Status) error {
 		fmt.Fprintf(table, "Warning:\tthe server sent something that can't be trusted: %s\n", reason)
 	}
 	if len(s.Peers) > 0 {
-		fmt.Fprintf(table, "\nNAME\tADDRESS\tONLINE\tPATH\tLAST HANDSHAKE\tSENT\tRECEIVED\n")
+		fmt.Fprintf(table, "\nNAME\tADDRESS\tONLINE\tPATH\tPOST-QUANTUM\tLAST HANDSHAKE\tSENT\tRECEIVED\n")
 	}
 	for _, p := range s.Peers {
 		online, handshake := "no", "never"
@@ -220,8 +220,14 @@ func printStatus(w io.Writer, s node.Status) error {
 		if !p.LastHandshake.IsZero() {
 			handshake = time.Since(p.LastHandshake).Round(time.Second).String() + " ago"
 		}
-		fmt.Fprintf(table, "%s\t%v\t%s\t%s\t%s\t%s\t%s\n",
-			p.Name, p.Address, online, describePath(p), handshake, size(p.Sent), size(p.Received))
+		protection := "no"
+		if p.PostQuantum {
+			protection = "active"
+		} else if p.PostQuantumRequired {
+			protection = "pending"
+		}
+		fmt.Fprintf(table, "%s\t%v\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			p.Name, p.Address, online, describePath(p), protection, handshake, size(p.Sent), size(p.Received))
 	}
 	return table.Flush()
 }

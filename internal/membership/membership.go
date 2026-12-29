@@ -4,10 +4,10 @@
 // The administrator has a key that never leaves their computer. To let a node in, they
 // create an invite: a new key pair, and a signed statement that its owner may have a
 // certain name and address. The node receives the private half as part of its join key,
-// and uses it once, to sign its own public key:
+// and uses it once, to sign its own public key and whether it supports ML-KEM:
 //
 //	administrator's key --signs--> invite (name, address, tags, invite's public key)
-//	invite's key        --signs--> claim  (node's public key)
+//	invite's key        --signs--> claim  (node's public key, post-quantum support)
 //
 // Every node checks both signatures of every other. The server only passes them on. It
 // never sees the private half of an invite, so it can't make up a member.
@@ -51,6 +51,8 @@ type Invite struct {
 
 type claim struct {
 	PublicKey noise.PublicKey `json:"publicKey"`
+	// Keep the original encoding of claims made before there was ML-KEM.
+	PostQuantum bool `json:"postQuantum,omitempty"`
 }
 
 // Membership is the proof that a node belongs to the mesh.
@@ -65,11 +67,12 @@ func (m Membership) equal(other Membership) bool {
 
 // Member is a node whose membership has been checked.
 type Member struct {
-	ID        ID
-	Name      string
-	Address   netip.Prefix
-	Tags      []string
-	PublicKey noise.PublicKey
+	ID          ID
+	Name        string
+	Address     netip.Prefix
+	Tags        []string
+	PublicKey   noise.PublicKey
+	PostQuantum bool // The node signed up for ML-KEM when it joined.
 	// PolicyVersion is taken from the invite.
 	PolicyVersion uint64
 }
@@ -126,7 +129,7 @@ func OpenInvite(admin signed.PublicKey, document signed.Document) (Invite, error
 
 // SignClaim uses an invite for a node.
 func SignClaim(inviteKey signed.PrivateKey, node noise.PublicKey) (signed.Document, error) {
-	return signed.Sign(inviteKey, claimPurpose, claim{node})
+	return signed.Sign(inviteKey, claimPurpose, claim{PublicKey: node, PostQuantum: true})
 }
 
 // Verify checks that the administrator has invited the node.
@@ -153,6 +156,7 @@ func (m Membership) Verify(admin signed.PublicKey) (Member, error) {
 		Address:       invite.Address,
 		Tags:          invite.Tags,
 		PublicKey:     c.PublicKey,
+		PostQuantum:   c.PostQuantum,
 		PolicyVersion: invite.PolicyVersion,
 	}, nil
 }
@@ -195,6 +199,9 @@ func (r *Roster) Add(proof Membership) (Member, error) {
 		known := e.member
 		switch {
 		case known.ID == member.ID && known.PublicKey == member.PublicKey:
+			if known.PostQuantum != member.PostQuantum {
+				return Member{}, fmt.Errorf("%s: post-quantum support differs from the original claim", member.Name)
+			}
 			return known, nil
 		case known.ID == member.ID:
 			return Member{}, fmt.Errorf("%s: its invite has already been used by another node", member.Name)

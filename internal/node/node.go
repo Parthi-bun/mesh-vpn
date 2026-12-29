@@ -313,8 +313,12 @@ type Peer struct {
 	Search  time.Duration  `json:"search"`  // How long it took to find it.
 	// LastHandshake is zero if there hasn't been one.
 	LastHandshake time.Time `json:"lastHandshake"`
-	Sent          uint64    `json:"sent"`
-	Received      uint64    `json:"received"`
+	// PostQuantumRequired follows from both signed claims. PostQuantum means the
+	// tunnel can already carry traffic under the resulting key.
+	PostQuantumRequired bool   `json:"postQuantumRequired"`
+	PostQuantum         bool   `json:"postQuantum"`
+	Sent                uint64 `json:"sent"`
+	Received            uint64 `json:"received"`
 }
 
 func (n *node) status() Status {
@@ -339,17 +343,19 @@ func (n *node) status() Status {
 	for _, member := range n.view.others() {
 		tunnel, route := tunnels[member.PublicKey], n.paths.Route(member.PublicKey)
 		status.Peers = append(status.Peers, Peer{
-			Name:          member.Name,
-			Address:       member.Address.Addr(),
-			Tags:          member.Tags,
-			Online:        n.view.online[member.ID],
-			InUse:         route.InUse,
-			Direct:        route.Direct,
-			Latency:       route.Latency,
-			Search:        route.Search,
-			LastHandshake: tunnel.LastHandshake,
-			Sent:          tunnel.Sent,
-			Received:      tunnel.Received,
+			Name:                member.Name,
+			Address:             member.Address.Addr(),
+			Tags:                member.Tags,
+			Online:              n.view.online[member.ID],
+			InUse:               route.InUse,
+			Direct:              route.Direct,
+			Latency:             route.Latency,
+			Search:              route.Search,
+			LastHandshake:       tunnel.LastHandshake,
+			PostQuantumRequired: n.view.requiresPostQuantum(member),
+			PostQuantum:         tunnel.PostQuantum,
+			Sent:                tunnel.Sent,
+			Received:            tunnel.Received,
 		})
 	}
 	slices.SortFunc(status.Peers, func(a, b Peer) int { return cmp.Compare(a.Name, b.Name) })

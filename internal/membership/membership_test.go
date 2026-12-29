@@ -1,6 +1,7 @@
 package membership
 
 import (
+	"encoding/json"
 	"errors"
 	"net/netip"
 	"slices"
@@ -47,8 +48,37 @@ func TestVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.ID != key.Public() || got.Name != want.Name || got.Address != want.Address ||
-		!slices.Equal(got.Tags, want.Tags) || got.PublicKey != (noise.PublicKey{1}) {
+		!slices.Equal(got.Tags, want.Tags) || got.PublicKey != (noise.PublicKey{1}) || !got.PostQuantum {
 		t.Errorf("Verify() = %+v, want %+v", got, want)
+	}
+}
+
+// TestSignedMode checks the claim format used by both generations of nodes.
+func TestSignedMode(t *testing.T) {
+	key := noise.PublicKey{1}
+	current, inviteKey := join(t, invite("laptop", "10.90.0.2/16"), key)
+	legacy := current
+	var err error
+	legacy.Claim, err = signed.Sign(inviteKey, "claim v1", json.RawMessage(`{"publicKey":"`+key.String()+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := legacy.Verify(admin.Public()); err != nil || got.PublicKey != key || got.PostQuantum {
+		t.Fatalf("old membership = %+v, %v", got, err)
+	}
+	tampered := current
+	tampered.Claim.Payload = legacy.Claim.Payload
+	if _, err := tampered.Verify(admin.Public()); !errors.Is(err, signed.ErrSignature) {
+		t.Errorf("removing post-quantum support: %v, want ErrSignature", err)
+	}
+
+	// A capability change needs a new invite, even if both claims have valid signatures.
+	r := NewRoster(admin.Public())
+	if _, err := r.Add(current); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Add(legacy); err == nil || !r.Members()[0].PostQuantum {
+		t.Error("accepted a second claim with a different mode")
 	}
 }
 

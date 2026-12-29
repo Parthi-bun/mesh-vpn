@@ -192,7 +192,7 @@ func FuzzUpdate(f *testing.F) {
 		v := mustNewView(t, laptop)
 		v.update(network)
 		for _, other := range v.others() {
-			if other.Name != "phone" || other.PublicKey != (noise.PublicKey{2}) || other.Address.String() != "10.90.0.2/16" {
+			if other.Name != "phone" || other.PublicKey != (noise.PublicKey{2}) || other.Address.String() != "10.90.0.2/16" || !other.PostQuantum {
 				t.Errorf("the server has made up %+v", other)
 			}
 		}
