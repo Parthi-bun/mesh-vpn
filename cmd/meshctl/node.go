@@ -236,6 +236,9 @@ func printStatus(w io.Writer, s node.Status) error {
 	for _, reason := range s.Ignored {
 		fmt.Fprintf(table, "Warning:\tthe server sent something that can't be trusted: %s\n", reason)
 	}
+	for _, o := range s.Overlaps {
+		fmt.Fprintf(table, "Warning:\t%v on %s uses addresses of the mesh, so nobody there can be reached at them\n", o.Network, o.Interface)
+	}
 	if len(s.Peers) > 0 {
 		fmt.Fprintf(table, "\nNAME\tADDRESS\tONLINE\tPATH\tPOST-QUANTUM\tLAST HANDSHAKE\tSENT\tRECEIVED\n")
 	}

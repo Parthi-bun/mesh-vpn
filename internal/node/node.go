@@ -201,6 +201,7 @@ func start(config Config) (*node, error) {
 		return nil, errors.Join(err, tunnel.Close(), conn.Close())
 	}
 	n.log.Info("tunnel is up", "name", n.view.self.Name, "address", address, "port", n.port, "peers", len(n.view.others()))
+	n.reportOverlaps()
 	n.save()
 	return n, nil
 }
@@ -238,6 +239,7 @@ func (n *node) watchNetwork(ctx context.Context, watch WatchNetwork) {
 // moved is the event that this computer is in another network, or was asleep for a while.
 func (n *node) moved(ctx context.Context, slept time.Duration) {
 	n.log.Info("starting over in another network", "slept", slept)
+	n.reportOverlaps()
 	// From here on, all paths have to prove themselves again, and whatever is sent before one
 	// has done so is kept for the new connection to the relay.
 	n.paths.Moved()
@@ -360,8 +362,9 @@ type Status struct {
 	Relay         bool           `json:"relay"`         // Whether there is a connection to it.
 	PolicyVersion uint64         `json:"policyVersion"` // Zero if there is no policy.
 	// Ignored lists what the server says that can't be trusted.
-	Ignored []string `json:"ignored,omitempty"`
-	Peers   []Peer   `json:"peers"`
+	Ignored  []string  `json:"ignored,omitempty"`
+	Overlaps []Overlap `json:"overlaps,omitempty"`
+	Peers    []Peer    `json:"peers"`
 }
 
 // Peer describes another member of the mesh, and the tunnel to it.
@@ -400,6 +403,10 @@ func (n *node) status() Status {
 	}
 	if n.problem != nil {
 		status.Problem = n.problem.Error()
+	}
+	var err error
+	if status.Overlaps, err = findOverlaps(n.view.self.Address); err != nil {
+		n.log.Warn("can't look at the networks of this computer", "error", err)
 	}
 	tunnels := make(map[noise.PublicKey]device.PeerStatus)
 	for _, tunnel := range n.device.Peers() {

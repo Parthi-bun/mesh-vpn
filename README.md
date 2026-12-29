@@ -260,6 +260,7 @@ Each time, it restarts the VPN with a new port, and without any memory of earlie
 ### Limits
 
 - The mesh is IPv4 only. The tunnels between nodes can use IPv6.
+- The mesh needs addresses that no network around you uses. In a Wi-Fi that does, you can't reach its router or its DNS server while the VPN is on, and `meshctl status` shows a warning. Meshes have `10.90.0.0/16` unless you choose something else with `meshctl admin init -network`.
 - There is one relay, in the coordination server. Far away from it, relayed connections are slow.
 - Nodes don't start by themselves after a reboot. Run `meshctl up`, or have a service manager run `meshd -state /var/lib/meshvpn`, as [deploy/meshd.service](deploy/meshd.service) does. On macOS, the directory is `/var/db/meshvpn`.
 - On Linux, names need `systemd-resolved`. Programs that don't ask the system for names, such as some browsers, may not find them. [Decision record 15](docs/decisions/0015-a-dns-server-for-the-mesh.md) has the details.
