@@ -34,6 +34,9 @@ const (
 // (RFC 6598).
 var sharedSpace = netip.MustParsePrefix("100.64.0.0/10")
 
+// isPrivate reports whether an address means something else in every network.
+func isPrivate(ip netip.Addr) bool { return ip.IsPrivate() || sharedSpace.Contains(ip) }
+
 // Kind returns the everyday name for the behaviour, if it has one.
 //
 // "udp blocked" is a guess: a server that doesn't run STUN looks the same. Only asking

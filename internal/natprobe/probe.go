@@ -20,6 +20,9 @@ const (
 	attempts      = 7
 )
 
+// maxHops is how far away routers are looked for. Those of a home and its provider come first.
+const maxHops = 5
+
 // errSilent reports that no attempt got an answer.
 var errSilent = errors.New("no answer")
 

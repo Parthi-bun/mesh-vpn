@@ -17,7 +17,6 @@ func routers(ctx context.Context, server netip.AddrPort) ([]netip.Addr, error) {
 	if !server.Addr().Is4() {
 		return path, nil
 	}
-	const maxHops = 5
 	for ttl := 1; ttl <= maxHops; ttl++ {
 		ip, reached, err := hop(ctx, server, ttl)
 		if ctx.Err() != nil {
@@ -26,7 +25,7 @@ func routers(ctx context.Context, server netip.AddrPort) ([]netip.Addr, error) {
 		if err != nil {
 			return nil, fmt.Errorf("probing hop %d: %w", ttl, err)
 		}
-		if reached || (ip.IsValid() && !ip.IsPrivate() && !sharedSpace.Contains(ip)) {
+		if reached || (ip.IsValid() && !isPrivate(ip)) {
 			break
 		}
 		if ip.IsValid() {

@@ -243,7 +243,7 @@ The other side can run `meshd` or any other WireGuard implementation. To inspect
 go run ./cmd/natprobe stunserver2025.stunprotocol.org:3478
 ```
 
-It reports how the NAT assigns ports, whose packets it accepts, and which private routers are on the way. The result is as good as the connection during those few seconds: an outage in the middle can look like a filter. Finding the routers needs Linux, and without them a carrier-grade NAT is reported as port-restricted.
+It reports how the NAT assigns ports, whose packets it accepts, and which private routers are on the way. The result is as good as the connection during those few seconds: an outage in the middle can look like a filter. A carrier-grade NAT is only recognised if the provider uses the addresses that are reserved for it. Otherwise it is reported as port-restricted.
 
 ### Limits
 

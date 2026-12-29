@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package natprobe
 
@@ -7,7 +7,7 @@ import (
 	"net/netip"
 )
 
-// Only Linux exposes the ICMP error queue used for router discovery.
+// routers finds none, because it is only written for Linux and macOS.
 func routers(ctx context.Context, server netip.AddrPort) ([]netip.Addr, error) {
 	return []netip.Addr{}, ctx.Err()
 }
