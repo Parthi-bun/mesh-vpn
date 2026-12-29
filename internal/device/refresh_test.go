@@ -5,6 +5,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"meshvpn/internal/pq"
 	"meshvpn/internal/wire"
 )
 
@@ -86,6 +87,39 @@ func TestCrossedKeyExchanges(t *testing.T) {
 		bob.send(alice, "same here")
 		expect(t, bob, "after expiry")
 		expect(t, alice, "same here")
+	})
+}
+
+// Both nodes start an exchange at once, and alice's offer gets lost. Once bob's
+// exchange has succeeded, alice has to give up her own. Otherwise she keeps its
+// session and an index until the next refresh.
+func TestPeerExchangeReplacesOwn(t *testing.T) {
+	simulate(t, func(t *testing.T, network *network) {
+		alice, bob := startProtectedPair(t, network)
+		const delay = 10 * time.Millisecond
+		lost := false
+		network.setRoute(func(d datagram) int {
+			if !lost && d.source == alice.outer && len(d.data) == pq.OfferSize+wire.TransportOverhead {
+				lost = true
+				return 0
+			}
+			receiver := network.conns[d.destination]
+			time.AfterFunc(delay, func() { receiver.inject(d) })
+			return 0
+		})
+		alice.send(bob, "from alice")
+		bob.send(alice, "from bob")
+		time.Sleep(time.Second)
+		expect(t, bob, "from alice")
+		expect(t, alice, "from bob")
+		network.mu.Lock()
+		defer network.mu.Unlock()
+		if !lost {
+			t.Fatal("alice didn't send an offer")
+		}
+		if got := alice.indicesInUse(); got != 1 {
+			t.Errorf("alice keeps %d indices, want only the session that bob started", got)
+		}
 	})
 }
 
