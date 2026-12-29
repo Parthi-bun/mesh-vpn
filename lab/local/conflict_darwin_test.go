@@ -16,8 +16,8 @@ func TestConflict(t *testing.T) {
 	if _, err := m.ctl("down"); err != nil {
 		t.Fatal(err)
 	}
+	undo(t, func() { try("route", "-n", "delete", "-inet", meshNetwork) })
 	run(t, "route", "-n", "add", "-inet", meshNetwork, "-interface", "lo0")
-	t.Cleanup(func() { try("route", "-n", "delete", "-inet", meshNetwork) })
 	before := traces(t)
 	if out, err := m.ctl("up"); err == nil || !strings.Contains(out, "File exists") {
 		t.Errorf("up: %v\n%s", err, out)

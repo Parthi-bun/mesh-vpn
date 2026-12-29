@@ -13,10 +13,13 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,11 +37,43 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "start these tests with lab/local/run.sh")
 		os.Exit(1)
 	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	go func() {
+		<-signals
+		undoing.Lock() // From now on, no test can change anything else.
+		for _, f := range slices.Backward(undoing.list) {
+			f()
+		}
+		os.Exit(1)
+	}()
 	os.Exit(m.Run())
 }
 
+// undoing contains everything that has to be undone if somebody presses Ctrl-C.
+var undoing struct {
+	sync.Mutex
+	list []func()
+}
+
+// undo calls f at the end of a test, as t.Cleanup does. Unlike that, it also works after Ctrl-C.
+// Whatever could stay behind on this computer needs it. Call it before the change, which may be
+// interrupted halfway, so f must not mind if there is nothing to undo.
+func undo(t *testing.T, f func()) {
+	f = sync.OnceFunc(f)
+	undoing.Lock()
+	defer undoing.Unlock()
+	undoing.list = append(undoing.list, f)
+	t.Cleanup(f)
+}
+
+// commandTimeout is more than any command needs, so that none can block the tests for good.
+const commandTimeout = time.Minute
+
 func try(name string, args ...string) (string, error) {
-	out, err := exec.Command(name, args...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 	if err != nil {
 		err = fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, out)
 	}
@@ -97,8 +132,9 @@ func newMesh(t *testing.T) *mesh {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	undo(t, func() { os.RemoveAll(dir) })
 	m := &mesh{dir: dir}
+	m.watchForRaces(t)
 	admin := func(command string, args ...string) string {
 		t.Helper()
 		file := filepath.Join(dir, "admin.json")
@@ -114,9 +150,14 @@ func newMesh(t *testing.T) *mesh {
 	admin("policy", policy)
 
 	t.Cleanup(func() {
-		if log, err := os.ReadFile(filepath.Join(m.state(), "meshd.log")); t.Failed() || strings.Contains(string(log), "DATA RACE") {
-			t.Errorf("log of meshd: %v\n%s", err, log)
+		if t.Failed() {
+			log, err := os.ReadFile(filepath.Join(m.state(), "meshd.log"))
+			t.Logf("log of meshd: %v\n%s", err, log)
 		}
+	})
+	undo(t, func() {
+		m.ctl("down") // It may be down already.
+		m.kill()      // Or it has just been started, and doesn't listen yet.
 	})
 	up := exec.Command(filepath.Join(*programs, "meshctl"), "up", "-state", m.state())
 	up.Stdin = strings.NewReader(meshURL.FindString(admin("invite", "local")))
@@ -124,13 +165,29 @@ func newMesh(t *testing.T) *mesh {
 	if err != nil {
 		t.Fatalf("meshctl up: %v\n%s", err, out)
 	}
-	t.Cleanup(func() { m.ctl("down") }) // It may be down already.
 	fields := strings.Fields(string(out))
 	if m.own, err = netip.ParseAddr(fields[len(fields)-1]); err != nil {
 		t.Fatalf("meshctl up printed %q", out)
 	}
 	m.startMirror(t, meshURL.FindString(admin("invite", "mirror")))
 	return m
+}
+
+// watchForRaces fails the test if the race detector finds something in any of the programs, however
+// often they are restarted.
+func (m *mesh) watchForRaces(t *testing.T) {
+	path := filepath.Join(m.dir, "race")
+	t.Setenv("GORACE", "log_path="+path) // It adds the number of the process.
+	t.Cleanup(func() {
+		reports, err := filepath.Glob(path + ".*")
+		if err != nil {
+			t.Error(err)
+		}
+		for _, name := range reports {
+			report, err := os.ReadFile(name)
+			t.Errorf("a race: %v\n%s", err, report)
+		}
+	})
 }
 
 // mustNoticeMove requires that meshd soon believes that it is in another network now.
@@ -165,9 +222,11 @@ func (m *mesh) startServer(t *testing.T, admin string) string {
 	if err := server.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
+	undo(t, func() {
 		server.Process.Signal(os.Interrupt)
-		server.Wait()
+		if err := server.Wait(); err != nil {
+			t.Errorf("the server: %v", err)
+		}
 	})
 	var url string
 	eventually(t, 10*time.Second, func() error {
@@ -278,10 +337,10 @@ func (m *mesh) mustPing(t *testing.T) {
 	eventually(t, 5*time.Second, func() error { return ping("mirror." + names.Domain) })
 }
 
-// kill ends meshd in a way that leaves it no time to clean up.
-func (m *mesh) kill(t *testing.T) {
-	t.Helper()
-	run(t, "pkill", "-KILL", "-f", "meshd -state "+m.state())
+// kill ends meshd in a way that leaves it no time to clean up. It fails if meshd doesn't run.
+func (m *mesh) kill() error {
+	_, err := try("pkill", "-KILL", "-f", "meshd -state "+m.state())
+	return err
 }
 
 var errStillThere = errors.New("something is left")

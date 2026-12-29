@@ -15,15 +15,15 @@ func TestRules(t *testing.T) {
 	m := newMesh(t)
 	m.mustPing(t)
 	const device, table = "foreign0", "5190"
+	undo(t, func() { try("ip", "link", "delete", device) })
 	run(t, "ip", "link", "add", device, "type", "dummy")
-	t.Cleanup(func() { try("ip", "link", "delete", device) })
 	run(t, "ip", "address", "add", "198.51.100.2/24", "dev", device)
 	run(t, "ip", "link", "set", device, "up")
 	run(t, "ip", "route", "add", "default", "dev", device, "table", table)
 	time.Sleep(time.Second) // Until meshd has looked at these changes.
 	rule := []string{"to", "192.0.2.1", "lookup", table}
+	undo(t, func() { try("ip", append([]string{"rule", "delete"}, rule...)...) })
 	run(t, "ip", append([]string{"rule", "add"}, rule...)...)
-	t.Cleanup(func() { try("ip", append([]string{"rule", "delete"}, rule...)...) })
 	m.mustNoticeMove(t)
 	m.mustPing(t)
 }

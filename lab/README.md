@@ -1,6 +1,6 @@
 # The lab
 
-Integration tests that need real network stacks. Every machine is a Linux network namespace, so a test can build a small internet, use it and throw it away within a second or two. The tests in [macos](macos) are the exception, and [described below](#how-it-is-tested-on-a-mac).
+Integration tests that need real network stacks. Every machine is a Linux network namespace, so a test can build a small internet, use it and throw it away within a second or two. The tests in [local](local) are the exception, and [described below](#how-it-is-tested-on-a-real-computer).
 
 `netlab` builds the networks. For example, this connects a host behind a symmetric NAT with a public one, over a slow link:
 
@@ -70,8 +70,11 @@ Some things can't be tested in a namespace, such as names, which belong to the w
 |---|---|---|
 | `TestMember` | both | The computer joins, transfers some data, and leaves. |
 | `TestCrash` | both | `meshd` is killed during a connection. |
+| `TestOtherNames` | both | A program looks up a name that has nothing to do with the mesh. |
 | `TestConflict` | macOS | The computer already has a route for the addresses of the mesh. |
 | `TestMove` | macOS | The computer gets into another network. |
 | `TestNeighbour` | macOS | A computer on the same network, which isn't a member, sends packets to the address in the mesh, and in the name of a member. |
+| `TestRules` | Linux | Something changes the way to the internet, but none of the interfaces, addresses or routes. Some VPNs do that. |
+| `TestForeignNames` | Linux | The computer gets into a network that claims to know the name of a member. |
 
-The first three also compare the interfaces, routes, firewall rules and DNS settings with those from before. The neighbour is simulated with a pair of `feth` interfaces, the two ends of a virtual cable, which macOS has for its own tests.
+The first two and `TestConflict` also compare the interfaces, routes, firewall rules and DNS settings with those from before. The neighbour is simulated with a pair of `feth` interfaces, the two ends of a virtual cable, which macOS has for its own tests.

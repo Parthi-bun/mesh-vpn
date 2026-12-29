@@ -38,8 +38,8 @@ func newLAN(t *testing.T) *lan {
 	t.Helper()
 	l := &lan{own: netip.MustParseAddr("192.0.2.1"), neighbour: netip.MustParseAddr("192.0.2.2")}
 	for _, end := range []string{ownEnd, neighbourEnd} {
+		undo(t, func() { try("ifconfig", end, "destroy") })
 		run(t, "ifconfig", end, "create")
-		t.Cleanup(func() { try("ifconfig", end, "destroy") })
 	}
 	run(t, "ifconfig", ownEnd, "peer", neighbourEnd)
 	run(t, "ifconfig", ownEnd, "inet", l.own.String()+"/24", "up")
@@ -211,8 +211,12 @@ func TestNeighbour(t *testing.T) {
 	// stops doing so when it shares its internet connection, and that must not matter.
 	const setting = "net.inet.ip.check_interface"
 	normal := strings.TrimSpace(run(t, "sysctl", "-n", setting))
+	undo(t, func() {
+		if _, err := try("sysctl", setting+"="+normal); err != nil {
+			t.Error(err)
+		}
+	})
 	run(t, "sysctl", setting+"=0")
-	t.Cleanup(func() { run(t, "sysctl", setting+"="+normal) })
 
 	forbidden := []struct {
 		what     string

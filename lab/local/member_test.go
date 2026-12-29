@@ -74,7 +74,9 @@ func TestCrash(t *testing.T) {
 	before := traces(t)
 	m := newMesh(t)
 	m.mustPing(t)
-	m.kill(t)
+	if err := m.kill(); err != nil {
+		t.Fatal(err)
+	}
 	mustBeClean(t, before)
 	if _, err := m.ctl("up"); err != nil {
 		t.Fatal(err)

@@ -20,8 +20,8 @@ func TestForeignNames(t *testing.T) {
 	m.mustPing(t)
 	const device = "foreign0"
 	dns := netip.MustParseAddrPort("192.0.2.1:53")
+	undo(t, func() { try("ip", "link", "delete", device) })
 	run(t, "ip", "link", "add", device, "type", "dummy")
-	t.Cleanup(func() { try("ip", "link", "delete", device) })
 	run(t, "ip", "address", "add", dns.Addr().String()+"/24", "dev", device)
 	run(t, "ip", "link", "set", device, "up")
 	serveForeignNames(t, dns)
