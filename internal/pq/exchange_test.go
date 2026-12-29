@@ -2,6 +2,8 @@ package pq
 
 import (
 	"bytes"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"testing"
 
 	"meshvpn/internal/noise"
@@ -34,6 +36,36 @@ func TestExchange(t *testing.T) {
 				t.Errorf("message of %d bytes needs padding or fragmentation", len(m))
 			}
 		}
+	}
+}
+
+// TestKeyComesFromTheSecret derives the key again, the way decision record 12
+// describes it. A key made only from what crosses the network would work just as
+// well, but anyone who records the exchange could compute it later.
+func TestKeyComesFromTheSecret(t *testing.T) {
+	e, offer, err := Start(binding, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, theirs, _, err := Respond(binding, offer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours, err := e.Finish(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := e.key.Decapsulate(answer[headerSize:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := "meshvpn WireGuard PSK ML-KEM-768 v1" + string(binding.Initiator[:]) + string(binding.Responder[:])
+	want, err := hkdf.Key(sha256.New, secret, binding.Transcript[:], info, noise.KeySize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ours != noise.PresharedKey(want) || theirs != noise.PresharedKey(want) {
+		t.Error("the preshared key doesn't come from the ML-KEM secret")
 	}
 }
 
