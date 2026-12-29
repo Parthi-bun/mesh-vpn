@@ -120,6 +120,9 @@ func (p *peer) delayPersistentKeepalive() {
 
 func (p *peer) retryHandshake() {
 	if p.timers.handshakeAttempts > maxAttempts {
+		if p.pq != nil {
+			p.abandonPendingHandshake()
+		}
 		p.log.Info("handshake failed", "attempts", p.timers.handshakeAttempts)
 		p.timers.answerData.stop()
 		p.staged = nil

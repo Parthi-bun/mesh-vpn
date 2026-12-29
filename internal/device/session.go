@@ -39,6 +39,7 @@ var (
 // session holds the keys that one handshake produced.
 type session struct {
 	peer      *peer
+	control   bool // Set before publication. These sessions never enter the keyring.
 	initiator bool // Whether this node started the handshake.
 	created   time.Time
 

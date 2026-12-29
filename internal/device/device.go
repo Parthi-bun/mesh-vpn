@@ -32,6 +32,7 @@ import (
 	"meshvpn/internal/allowedips"
 	"meshvpn/internal/noise"
 	"meshvpn/internal/packet"
+	"meshvpn/internal/pq"
 	"meshvpn/internal/wire"
 )
 
@@ -88,6 +89,8 @@ type Config struct {
 type PeerConfig struct {
 	PublicKey    noise.PublicKey
 	PresharedKey noise.PresharedKey
+	// PostQuantum requires a fresh ML-KEM preshared key for each data session.
+	PostQuantum bool
 	// AllowedIPs are the addresses inside the tunnel that belong to this peer.
 	AllowedIPs []netip.Prefix
 	// Endpoint is where to reach the peer. If it isn't valid, the peer has to make
@@ -167,7 +170,8 @@ func (d *Device) SetPeers(configs []PeerConfig) error {
 	table := &peerTable{byKey: make(map[noise.PublicKey]*peer, len(configs))}
 	for _, config := range configs {
 		p, exists := old.byKey[config.PublicKey]
-		if exists {
+		// A change of handshake requirements invalidates existing sessions.
+		if exists && (p.pq != nil) == config.PostQuantum {
 			p.update(config)
 		} else {
 			p = newPeer(d, config)
@@ -180,7 +184,7 @@ func (d *Device) SetPeers(configs []PeerConfig) error {
 	d.peers.Store(table)
 
 	for key, p := range old.byKey {
-		if _, kept := table.byKey[key]; !kept {
+		if table.byKey[key] != p {
 			p.stop()
 		}
 	}
@@ -204,6 +208,9 @@ func (d *Device) checkPeers(configs []PeerConfig) error {
 		if listed[key] {
 			return fmt.Errorf("peer %v: is listed twice", key)
 		}
+		if config.PostQuantum && config.PresharedKey != (noise.PresharedKey{}) {
+			return fmt.Errorf("peer %v: can't use a fixed and an exchanged preshared key together", key)
+		}
 		listed[key] = true
 		for _, prefix := range config.AllowedIPs {
 			prefix = prefix.Masked()
@@ -220,6 +227,8 @@ func (d *Device) checkPeers(configs []PeerConfig) error {
 type PeerStatus struct {
 	PublicKey noise.PublicKey
 	Endpoint  netip.AddrPort // Not valid if it isn't known.
+	// PostQuantum means there is a usable session with an exchanged key.
+	PostQuantum bool
 	// LastHandshake is zero if there hasn't been one.
 	LastHandshake time.Time
 	// Sent and Received count the bytes of encrypted packets.
@@ -337,10 +346,14 @@ func (d *Device) receiveDatagram(datagram []byte, source netip.AddrPort) {
 		d.receiveTransport(datagram, source)
 		return
 	}
+	d.queueHandshake(handshakeMessage{kind: kind, datagram: bytes.Clone(datagram), source: source})
+}
+
+func (d *Device) queueHandshake(message handshakeMessage) {
 	select {
-	case d.handshakes <- handshakeMessage{kind: kind, datagram: bytes.Clone(datagram), source: source}:
+	case d.handshakes <- message:
 	default:
-		d.log.Debug("dropped handshake message", "source", source, "reason", "queue is full")
+		d.log.Debug("dropped handshake message", "source", message.source, "reason", "queue is full")
 	}
 }
 
@@ -359,6 +372,14 @@ func (d *Device) receiveTransport(datagram []byte, source netip.AddrPort) {
 	plaintext, err := s.open(message)
 	if err != nil {
 		s.peer.log.Debug("dropped transport message", "source", source, "reason", err)
+		return
+	}
+	if s.control {
+		// A control session can never deliver IP, even after the peer
+		// has established a data session. Keep KEM work off the data path.
+		if len(plaintext) == pq.OfferSize || len(plaintext) == pq.AnswerSize {
+			d.queueHandshake(handshakeMessage{control: s, datagram: bytes.Clone(plaintext), source: source})
+		}
 		return
 	}
 	isKeepalive := len(plaintext) == 0

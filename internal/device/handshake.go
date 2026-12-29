@@ -21,9 +21,10 @@ const (
 	overloadCooldown = time.Second
 )
 
-// handshakeMessage is a handshake message or cookie reply that hasn't been
-// authenticated yet.
+// handshakeMessage queues WireGuard handshakes, cookie replies and the two
+// messages carried inside the first session of a post-quantum exchange.
 type handshakeMessage struct {
+	control  *session // For an already authenticated ML-KEM message.
 	kind     wire.Type
 	datagram []byte
 	source   netip.AddrPort
@@ -43,6 +44,10 @@ func (d *Device) processHandshakes(ctx context.Context) {
 }
 
 func (d *Device) processHandshake(message handshakeMessage, guard *guard) {
+	if s := message.control; s != nil {
+		s.peer.receivedControl(s, message.source, message.datagram)
+		return
+	}
 	if message.kind == wire.TypeCookieReply {
 		d.processCookieReply(message)
 		return
@@ -76,7 +81,7 @@ func (d *Device) processInitiation(message handshakeMessage) {
 		d.log.Debug("dropped handshake initiation", "source", message.source, "reason", "unknown peer")
 		return
 	}
-	p.receivedInitiation(handshake, message.source)
+	p.receivedInitiation(handshake, initiation.Sender, message.source)
 }
 
 func (d *Device) processResponse(message handshakeMessage) {

@@ -34,6 +34,7 @@ type peer struct {
 	stopped bool
 
 	psk noise.PresharedKey
+	pq  *upgrade // Non-nil for peers that require ML-KEM. Set once at creation.
 	// endpoint is where the peer was last heard from. It starts as the configured one.
 	endpoint, configuredEndpoint netip.AddrPort
 
@@ -61,6 +62,7 @@ type peer struct {
 type pendingHandshake struct {
 	index     uint32
 	initiator *noise.Initiator
+	exchanged bool // Using the key from the preceding control session.
 }
 
 func newPeer(d *Device, config PeerConfig) *peer {
@@ -72,6 +74,12 @@ func newPeer(d *Device, config PeerConfig) *peer {
 		endpoint:           config.Endpoint,
 		configuredEndpoint: config.Endpoint,
 		stamper:            cookie.NewStamper(config.PublicKey),
+	}
+	if config.PostQuantum {
+		p.pq = &upgrade{
+			sendSecond: newTimer(p, p.sendSecondHandshake),
+			expire:     newTimer(p, p.discardOffer),
+		}
 	}
 	p.keys.retire = func(s *session) { d.indices.release(s.localIndex) }
 	p.timers = newTimers(p, config.PersistentKeepalive)
@@ -148,6 +156,7 @@ func (p *peer) status() PeerStatus {
 		PublicKey:     p.publicKey,
 		Endpoint:      p.endpoint,
 		LastHandshake: p.lastSession,
+		PostQuantum:   p.pq != nil && p.keys.current != nil && p.keys.current.canSend(),
 		Sent:          p.sent,
 		Received:      p.received,
 	}
@@ -198,7 +207,7 @@ func (p *peer) receivedTransport(s *session, source netip.AddrPort, size int, ha
 }
 
 // receivedInitiation is the event that the peer has started a handshake.
-func (p *peer) receivedInitiation(handshake *noise.Responder, source netip.AddrPort) {
+func (p *peer) receivedInitiation(handshake *noise.Responder, sender uint32, source netip.AddrPort) {
 	if !p.begin() {
 		return
 	}
@@ -215,15 +224,23 @@ func (p *peer) receivedInitiation(handshake *noise.Responder, source netip.AddrP
 	p.lastInitiationReceived = time.Now()
 
 	index := p.device.indices.reserve(p)
-	response, keys, err := handshake.Respond(p.psk, index)
+	psk := p.psk
+	if p.pq != nil {
+		psk = p.answerKey(sender)
+	}
+	response, keys, err := handshake.Respond(psk, index)
 	if err != nil {
 		p.device.indices.release(index)
 		p.log.Warn("can't respond to handshake", "error", err)
 		return
 	}
 	s := newSession(p, keys, index, response.Receiver, false)
+	if p.pq != nil && psk == (noise.PresharedKey{}) {
+		p.awaitOffer(s, keys.Transcript)
+	} else {
+		p.keys.addAnswered(s)
+	}
 	p.device.indices.activate(s)
-	p.keys.addAnswered(s)
 	p.heardFrom(source)
 
 	p.sendHandshakeMessage(response.Marshal())
@@ -248,13 +265,17 @@ func (p *peer) receivedResponse(response *wire.Response, source netip.AddrPort) 
 		return
 	}
 	s := newSession(p, keys, p.pending.index, response.Sender, true)
+	control := p.pq != nil && !p.pending.exchanged
 	p.pending = nil // The session has taken over the index.
-	p.device.indices.activate(s)
-	p.keys.addInitiated(s)
 	p.heardFrom(source)
-
 	p.sessionDerived()
 	p.authenticatedReceived()
+	if control {
+		p.sendOffer(s, keys.Transcript)
+		return
+	}
+	p.device.indices.activate(s)
+	p.keys.addInitiated(s)
 	p.sessionEstablished(s)
 	p.transmitStaged(s)
 	if s.nextCounter == 0 {
@@ -295,17 +316,22 @@ func (p *peer) sendInitiation() {
 		}
 		return
 	}
-	index := p.device.indices.reserve(p)
+	p.abandonPendingHandshake()
+	p.initiate(p.device.indices.reserve(p), p.psk, false)
+}
+
+func (p *peer) initiate(index uint32, psk noise.PresharedKey, exchanged bool) {
 	now := noise.TimestampAt(time.Now())
-	initiator, initiation, err := noise.Initiate(p.device.identity, p.publicKey, p.psk, index, now)
+	initiator, initiation, err := noise.Initiate(p.device.identity, p.publicKey, psk, index, now)
 	if err != nil {
 		p.device.indices.release(index)
 		p.log.Warn("can't start handshake", "error", err)
 		return
 	}
-	p.abandonPendingHandshake()
-	p.pending = &pendingHandshake{index: index, initiator: initiator}
-	p.timers.handshakeAttempts++
+	p.pending = &pendingHandshake{index: index, initiator: initiator, exchanged: exchanged}
+	if !exchanged {
+		p.timers.handshakeAttempts++
+	}
 	p.sendHandshakeMessage(initiation.Marshal())
 	p.initiationSent()
 }
@@ -318,6 +344,9 @@ func (p *peer) sendHandshakeMessage(message []byte) {
 }
 
 func (p *peer) abandonPendingHandshake() {
+	if p.pq != nil {
+		p.cancelOffer()
+	}
 	if p.pending != nil {
 		p.device.indices.release(p.pending.index)
 		p.pending = nil
@@ -331,7 +360,7 @@ func (p *peer) sessionEstablished(s *session) {
 		role = "initiator"
 	}
 	p.lastSession = time.Now()
-	details := []any{"role", role}
+	details := []any{"role", role, "postQuantum", p.pq != nil}
 	if !p.device.fixedEndpoints {
 		details = append(details, "endpoint", p.endpoint)
 	}
@@ -382,6 +411,9 @@ func (p *peer) transmit(s *session, packet []byte) {
 		p.sent += uint64(len(p.buffer))
 	}
 	p.authenticatedSent()
+	if s.control {
+		return // Already covered by the handshake retry timer.
+	}
 	if len(packet) > 0 {
 		p.dataSent()
 	}
@@ -403,5 +435,8 @@ func (p *peer) write(datagram []byte) bool {
 // forgetKeys drops everything that could decrypt past or future messages.
 func (p *peer) forgetKeys() {
 	p.abandonPendingHandshake()
+	if p.pq != nil {
+		p.discardOffer()
+	}
 	p.keys.clear()
 }
