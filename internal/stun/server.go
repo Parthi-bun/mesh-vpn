@@ -51,6 +51,10 @@ func Listen(primary, alternate netip.AddrPort) (*Server, error) {
 			return nil, err
 		}
 		s.sockets = append(s.sockets, conn)
+		if err := reportDestination(conn); err != nil {
+			s.Close()
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -91,12 +95,13 @@ func (s *Server) Serve(ctx context.Context) error {
 
 func (s *Server) serve(i int) error {
 	var buf [MaxSize + 1]byte
+	var control [128]byte
 	var other netip.AddrPort
 	if len(s.sockets) > 1 {
 		other = localAddr(s.sockets[i^both])
 	}
 	for {
-		n, from, err := s.sockets[i].ReadFromUDPAddrPort(buf[:])
+		n, controlSize, _, from, err := s.sockets[i].ReadMsgUDPAddrPort(buf[:], control[:])
 		if err != nil {
 			return err
 		}
@@ -117,9 +122,15 @@ func (s *Server) serve(i int) error {
 		conn := s.sockets[out]
 		reply := Response{ID: req.ID, Mapped: from, Origin: localAddr(conn), Other: other}
 		if reply.Origin.Addr().IsUnspecified() {
-			reply.Origin = netip.AddrPort{} // Only the system knows which one it picks.
+			reply.Origin = netip.AddrPort{} // It can be one of several.
+		}
+		// The control data has the answer come from the address that was asked. The system picks
+		// it by itself otherwise, and a server can have more than one.
+		var source []byte
+		if out == i {
+			source = control[:controlSize]
 		}
 		// A failed send to one client shouldn't stop service to others.
-		conn.WriteToUDPAddrPort(reply.Marshal(), from)
+		conn.WriteMsgUDPAddrPort(reply.Marshal(), source, from)
 	}
 }
