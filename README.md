@@ -285,6 +285,7 @@ It reports how the NAT assigns ports, whose packets it accepts, and which privat
 | `internal/tun` | Virtual network interfaces |
 | `internal/command` | Runs commands of the operating system |
 | `cmd/natprobe`, `internal/natprobe` | Recognises the kind of NAT that a machine is behind |
+| `internal/measure` | Describes how quickly nodes connect, for the lab and for real networks |
 | `internal/stun` | The messages that tell a node its public address |
 | `lab` | Integration tests in Linux network namespaces, and on a real computer |
 

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"meshvpn/internal/measure"
 	"meshvpn/lab/netlab"
 )
 
@@ -187,8 +188,8 @@ func TestMove(t *testing.T) {
 		}
 		there, back := pauses[i].there, pauses[i].back
 		fmt.Fprintf(&table, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", title(destination.access), path,
-			percentile(there, 50), percentile(there, 95), percentile(there, 100),
-			percentile(back, 50), percentile(back, 95), percentile(back, 100))
+			measure.Percentile(there, 50), measure.Percentile(there, 95), measure.Percentile(there, 100),
+			measure.Percentile(back, 50), measure.Percentile(back, 95), measure.Percentile(back, 100))
 	}
 	t.Logf("\n%s", &table)
 	if *report != "" {
