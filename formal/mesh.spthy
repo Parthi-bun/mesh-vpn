@@ -8,6 +8,11 @@ begin
 //
 // The KEM is ideal. An encapsulation is an opaque ciphertext containing
 // a fresh secret recoverable with the one-use decapsulation key.
+//
+// The flags EarlyTraffic, CiphertextKey, KeylessHandshake and NoIdentities
+// switch on deliberately broken versions, for example with
+// tamarin-prover -D=EarlyTraffic. formal/README.md lists what Tamarin
+// finds in each of them.
 builtins: asymmetric-encryption, symmetric-encryption, hashing
 
 macros:
@@ -28,6 +33,24 @@ rule Bootstrap:
   [ Offer(a,b,~t,~index,pk(~dk)), Waiting(a,b,~t,~index,~dk),
     Out(<a,b,~t,~index,pk(~dk)>) ]
 
+#ifdef NoIdentities
+// Leaves both identities out of the preshared key. In this model that
+// doesn't lead to an attack. formal/README.md explains why.
+rule Encapsulate:
+  let p = h(<'meshvpn WireGuard PSK ML-KEM-768 v1',~z,t>)
+      c = aenc(~z,ek)
+  in
+  [ Offer(a,b,t,index,ek), Fr(~z) ]
+  --[ ResponderPSK(a,b,t,p) ]->
+  [ Answer(a,b,t,index,c), Prepared(a,b,t,index,p), Out(<index,c>) ]
+
+rule Decapsulate:
+  let p = h(<'meshvpn WireGuard PSK ML-KEM-768 v1',adec(c,dk),t>)
+  in
+  [ Waiting(a,b,t,index,dk), Answer(a,b,t,index,c), Fr(~x) ]
+  --[ InitiatorPSK(a,b,t,p) ]->
+  [ Initiated(a,b,t,p,~x), Out(<'init',a,b,index,~x>) ]
+#else
 rule Encapsulate:
   let p = psk(~z,t,a,b)
       c = aenc(~z,ek)
@@ -42,6 +65,7 @@ rule Decapsulate:
   [ Waiting(a,b,t,index,dk), Answer(a,b,t,index,c), Fr(~x) ]
   --[ InitiatorPSK(a,b,t,p) ]->
   [ Initiated(a,b,t,p,~x), Out(<'init',a,b,index,~x>) ]
+#endif
 
 // Abstract the second WireGuard handshake by its key confirmation
 // messages. The public index selects state and authenticates nothing.
@@ -72,6 +96,47 @@ rule RevealLongTermKeys:
   [ Completed(a,b,t), !Identity(a,sa), !Identity(b,sb) ]
   --[ Revealed(a,b,t) ]->
   [ Out(<sa,sb>) ]
+
+#ifdef EarlyTraffic
+// Broken on purpose: the initiator sends user traffic through the first
+// tunnel, before the second handshake. Only X25519 protects it there, so
+// someone who breaks X25519 later can compute its key from the transcript.
+rule SendEarly:
+  [ Waiting(a,b,t,index,dk), Fr(~data) ]
+  --[ Sent(a,b,t,~data) ]->
+  [ Waiting(a,b,t,index,dk), Out(senc(~data,h(<'first session',t>))) ]
+#endif
+
+#ifdef CiphertextKey
+// Broken on purpose: both ends make the preshared key from the ciphertext,
+// which crosses the network, instead of from the secret inside it.
+rule EncapsulateFromCiphertext:
+  let p = psk(aenc(~z,ek),t,a,b)
+      c = aenc(~z,ek)
+  in
+  [ Offer(a,b,t,index,ek), Fr(~z) ]
+  --[ ResponderPSK(a,b,t,p) ]->
+  [ Answer(a,b,t,index,c), Prepared(a,b,t,index,p), Out(<index,c>) ]
+
+rule DecapsulateFromCiphertext:
+  let p = psk(c,t,a,b)
+  in
+  [ Waiting(a,b,t,index,dk), Answer(a,b,t,index,c), Fr(~x) ]
+  --[ InitiatorPSK(a,b,t,p) ]->
+  [ Initiated(a,b,t,p,~x), Out(<'init',a,b,index,~x>) ]
+#endif
+
+#ifdef KeylessHandshake
+// Broken on purpose: the responder accepts a second handshake that doesn't
+// use the exchanged key. Its session keys then come only from the classical
+// contributions, which the attacker learns.
+rule RespondWithoutKey:
+  let k = h(<'WireGuard',x,~y>)
+  in
+  [ Prepared(a,b,t,index,p), In(<'init',a,b,index,x>), Fr(~y) ]
+  --[ Responded(a,b,t,k) ]->
+  [ Unconfirmed(a,b,t,k), Out(<~y,h(<'response',k>)>) ]
+#endif
 
 lemma completed_then_revealed:
   exists-trace
@@ -105,6 +170,9 @@ lemma session_key_secrecy [reuse]:
   "All k #i. Key(k) @ i ==>
      not (Ex #j. K(k) @ j)"
 
+// The identity keys play no part in this abstraction of the second
+// handshake, so this follows from session_key_secrecy. The published
+// WireGuard model checks forward secrecy with real static keys.
 lemma forward_secrecy:
   "All a b t k #i #r.
      AcceptedR(a,b,t,k) @ i & Revealed(a,b,t) @ r & i < r ==>

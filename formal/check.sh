@@ -47,3 +47,24 @@ prove() {
 prove wireguard.spthy 13 --heuristic=i
 prove "$dir/mesh.spthy" 9
 prove "$dir/membership.spthy" 3
+
+# Each deliberately broken version of the mesh model must let the attacker
+# learn a secret. The lemma named here is the property that its mistake
+# breaks. Like prove, this reads the result from the summary.
+refute() {
+	local flag=$1 lemma=$2
+	tamarin-prover --prove="$lemma" -D="$flag" --quit-on-warning --derivcheck-timeout=60 \
+		"$dir/mesh.spthy" +RTS -N2 -RTS > proof.log || true
+	echo "-D=$flag"
+	if ! grep -E "^ +$lemma \(all-traces\): falsified" proof.log; then
+		cat proof.log
+		return 1
+	fi
+}
+refute EarlyTraffic recorded_traffic_secrecy
+refute CiphertextKey psk_secrecy
+refute KeylessHandshake session_key_secrecy
+
+# Leaving the identities out of the preshared key gives no attack in this
+# model. formal/README.md explains why, and this keeps the claim checked.
+prove "$dir/mesh.spthy" 9 -D=NoIdentities
