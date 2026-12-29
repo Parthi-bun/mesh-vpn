@@ -6,7 +6,7 @@
 
 1. The kernel reports that interfaces, addresses or routes have changed. The node then looks at the address from which packets leave for the internet. If it is a different one, the computer has moved.
 2. No path can be relied on any more. Packets still take the direct one, which may have survived, but also the relay.
-3. If the computer was asleep, sessions that are too old by now are deleted, and unanswered handshakes start over.
+3. Unanswered handshakes start over, because the answer would go to the old network. Sessions can be used from everywhere, so they stay. But if the computer was asleep, those that are too old by now are deleted.
 4. The node opens new connections to the server and the relay, and asks for its external address again. If there is no answer, it repeats the question after a second, and then less and less often.
 5. Once the relay is there, the peers get the new list of addresses. It contains a number that grows with every move. So they know that the path they are using leads to the old network, and send their packets through the relay as well. They believe in one move per second at most, so that a hostile member can't keep them busy with this.
 6. Both sides ping each other's addresses, as they did at the beginning, until a direct path works.
@@ -21,7 +21,7 @@
 
 **Sleep**
 
-Go's clock stands still while a computer sleeps, on Linux as well as on macOS, and so do all timers. But both systems have a second clock that goes on. The node compares the two every second. After a sleep of more than five seconds, it starts over as if it had moved, even if the network is still the same: NATs and peers have forgotten it by then. Sessions count the sleep as a part of their age.
+Go's clock stands still while a computer sleeps, on Linux as well as on macOS, and so do all timers. But both systems have a second clock that goes on. The node compares the two every second. After a sleep of more than five seconds, it starts over as if it had moved, even if the network is still the same: NATs and peers have forgotten it by then. Sessions count the sleep as a part of their age. If a virtual machine is paused, both of its clocks stand still. That only gets noticed by the lack of answers.
 
 **Consequences**
 

@@ -304,40 +304,71 @@ func TestExpiredSessionIsNotUsed(t *testing.T) {
 	})
 }
 
-// TestSleep has one computer sleep for a while. When it wakes up, its first packet must not get
-// lost in a session that the other side has given up.
+// TestSleep has a computer sleep twice. When it wakes up, its first packet must not get lost in a
+// session that the other side has given up.
 func TestSleep(t *testing.T) {
 	simulate(t, func(t *testing.T, network *network) {
 		alice, bob := startPair(t, network)
-		alice.send(bob, "one")
-		expect(t, bob, "one")
-		time.Sleep(time.Minute) // Nobody waits for an answer any more.
+		for _, night := range []time.Duration{8 * time.Hour, time.Hour} {
+			alice.send(bob, "evening")
+			expect(t, bob, "evening")
+			time.Sleep(time.Minute) // Nobody waits for an answer any more.
 
-		// All nodes in the simulation share a clock, which doesn't show the night. So bob, who
-		// stays awake, has to be told as well how much time has passed for him.
-		const night = 8 * time.Hour
-		bob.device.Slept(night)
-		alice.device.Slept(night)
-		if inUse := alice.indicesInUse(); inUse != 0 {
-			t.Errorf("alice still has the keys of %d sessions", inUse)
+			// All nodes in the simulation share a clock, which doesn't show the night. So it has
+			// to pass for bob in the same way, although he stays awake.
+			for _, n := range []*node{bob, alice} {
+				n.sleep(night)
+				n.device.StartOver()
+			}
+			if inUse := alice.indicesInUse(); inUse != 0 {
+				t.Errorf("after %v, alice still has the keys of %d sessions", night, inUse)
+			}
+			alice.send(bob, "morning")
+			expect(t, bob, "morning")
 		}
-		alice.send(bob, "two")
-		expect(t, bob, "two")
 	})
 }
 
-// TestSleepDuringHandshake has the computer fall asleep before a handshake is answered. It must
-// start over at once when it wakes up.
-func TestSleepDuringHandshake(t *testing.T) {
-	simulate(t, func(t *testing.T, network *network) {
-		alice, bob := startPair(t, network)
-		network.setRoute(func(datagram) int { return 0 })
-		alice.send(bob, "one")
-		expect(t, bob)
-		network.setRoute(nil)
-		alice.device.Slept(time.Hour)
-		expect(t, bob, "one")
-	})
+// TestSessionIsKept has a computer get into another network, or wake up, while it is waiting for an
+// answer. The session is still good. That includes one made after a sleep, but before the device has
+// heard of it.
+func TestSessionIsKept(t *testing.T) {
+	for _, slept := range []time.Duration{0, 8 * time.Hour} {
+		simulate(t, func(t *testing.T, network *network) {
+			alice, bob := startPair(t, network)
+			alice.sleep(slept)
+			alice.send(bob, "one")
+			expect(t, bob, "one")
+			if slept > 0 {
+				bob.send(alice, "answer") // After a sleep, alice wouldn't go on waiting for it.
+				expect(t, alice, "answer")
+			}
+			network.sent()
+			alice.device.StartOver()
+			alice.send(bob, "two")
+			expect(t, bob, "two")
+			if got := count(network.sent(), wire.TypeInitiation); got != 0 {
+				t.Errorf("after %v of sleep: %d more handshakes", slept, got)
+			}
+		})
+	}
+}
+
+// TestStartOverDuringHandshake has a computer get into another network, or fall asleep, before a
+// handshake is answered. It must start another one at once.
+func TestStartOverDuringHandshake(t *testing.T) {
+	for _, slept := range []time.Duration{0, time.Hour} {
+		simulate(t, func(t *testing.T, network *network) {
+			alice, bob := startPair(t, network)
+			network.setRoute(func(datagram) int { return 0 })
+			alice.send(bob, "one")
+			expect(t, bob)
+			network.setRoute(nil)
+			alice.sleep(slept)
+			alice.device.StartOver()
+			expect(t, bob, "one")
+		})
+	}
 }
 
 func TestReceiverRejectsExpiredSession(t *testing.T) {

@@ -62,7 +62,10 @@ type Config struct {
 	// WatchNetwork calls changed when this computer gets into another network or wakes up, until
 	// ctx is cancelled. If it is nil, the operating system is asked.
 	WatchNetwork WatchNetwork
-	Log          *slog.Logger
+	// TimeAsleep returns for how long this computer has slept since some moment in the past. If
+	// it is nil, the operating system is asked.
+	TimeAsleep func() time.Duration
+	Log        *slog.Logger
 }
 
 // WatchNetwork is a function like [netwatch.Watch].
@@ -107,6 +110,9 @@ func newStay(ctx context.Context) *stay {
 func Run(ctx context.Context, config Config) error {
 	if config.WatchNetwork == nil {
 		config.WatchNetwork = netwatch.Watch
+	}
+	if config.TimeAsleep == nil {
+		config.TimeAsleep = netwatch.TimeAsleep
 	}
 	if config.SetMembers == nil {
 		config.SetMembers = func(map[string]netip.Addr) {}
@@ -196,6 +202,7 @@ func start(config Config) (*node, error) {
 		MTU:            config.MTU,
 		Filter:         n.filter,
 		FixedEndpoints: true,
+		TimeAsleep:     config.TimeAsleep,
 	}, tunnel, n.paths, n.log)
 	if err != nil {
 		return nil, errors.Join(err, tunnel.Close(), conn.Close())
@@ -235,9 +242,7 @@ func (n *node) moved(ctx context.Context, slept time.Duration) {
 	// has done so is kept for the new connection to the relay.
 	n.paths.Moved()
 	// This may send handshakes, so it comes after the paths.
-	if slept > 0 {
-		n.device.Slept(slept)
-	}
+	n.device.StartOver()
 	// This replaces the connections to the server and the relay. It comes last, because the
 	// paths would take a new connection to the relay for the old one.
 	n.stay.Swap(newStay(ctx)).end(errMoved)

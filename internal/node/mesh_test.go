@@ -129,8 +129,9 @@ type testNode struct {
 	tun     *fakeTUN
 	members atomic.Pointer[map[string]netip.Addr] // By name.
 	// moves tells the node that it is in another network now, and for how long it was asleep.
-	moves chan time.Duration
-	stop  func()
+	moves  chan time.Duration
+	asleep atomic.Int64 // For how many nanoseconds in total.
+	stop   func()
 }
 
 // newDir returns a directory whose path is short enough for a socket.
@@ -168,6 +169,7 @@ func (n *testNode) start() {
 			OpenTUN:      func(netip.Prefix) (device.TUN, error) { return n.tun, nil },
 			SetMembers:   func(members map[string]netip.Addr) { n.members.Store(&members) },
 			WatchNetwork: n.watchNetwork,
+			TimeAsleep:   func() time.Duration { return time.Duration(n.asleep.Load()) },
 			Log:          slog.New(slog.DiscardHandler),
 		})
 	}()
@@ -186,6 +188,7 @@ func (n *testNode) watchNetwork(ctx context.Context, changed func(slept time.Dur
 		case <-ctx.Done():
 			return nil
 		case slept := <-n.moves:
+			n.asleep.Add(int64(slept))
 			changed(slept)
 		}
 	}
@@ -447,7 +450,7 @@ func TestServerAway(t *testing.T) {
 }
 
 // TestMove takes a laptop to another network, and then has it sleep. Its connections still look
-// fine, but it must not rely on them any more.
+// fine, but it must not rely on them any more. After an hour, that includes the tunnel.
 func TestMove(t *testing.T) {
 	t.Parallel()
 	m := newMesh(t)
@@ -465,6 +468,11 @@ func TestMove(t *testing.T) {
 	}
 	laptop.mustReach(web, 1000, 53)
 	for _, slept := range []time.Duration{0, time.Hour} {
+		var before time.Time
+		laptop.waitUntil("the tunnel has settled", func(s Status) bool {
+			before = s.Peers[0].LastHandshake
+			return s.Peers[0].PostQuantum
+		})
 		for len(requests) > 0 {
 			<-requests
 		}
@@ -479,6 +487,33 @@ func TestMove(t *testing.T) {
 		}
 		laptop.mustReach(web, 1000, 53)
 		laptop.waitUntil("it is connected again", hasPeers(1))
+		if slept > 0 {
+			laptop.waitUntil("there is a new session", func(s Status) bool { return s.Peers[0].LastHandshake.After(before) })
+		}
+	}
+}
+
+// TestMoveDuringHandshake has a laptop send something to a computer that is off, and then move to
+// another network. By then, the other one is back. The tunnel would only try again five seconds after
+// its first attempt, which is too late.
+func TestMoveDuringHandshake(t *testing.T) {
+	t.Parallel()
+	m := newMesh(t)
+	laptop, web := m.join("laptop", "10.90.0.1/16"), m.join("web", "10.90.0.3/16")
+	m.setPolicy(policy.Policy{Version: 1, Rules: allowDNS})
+	for _, n := range []*testNode{laptop, web} {
+		n.waitUntil("it knows everything", func(s Status) bool { return hasPeers(1)(s) && hasPolicy(1)(s) })
+	}
+	web.stop()
+	laptop.waitUntil("web is gone", func(s Status) bool { return !s.Peers[0].Online })
+	start := time.Now()
+	laptop.send(web, 1000, 53)
+	time.Sleep(100 * time.Millisecond)
+	web.start()
+	web.waitUntil("it is back", hasPeers(1))
+	laptop.moves <- 0
+	if !web.receives(53, time.Until(start.Add(4500*time.Millisecond))) {
+		t.Error("the laptop hasn't started another handshake after its move")
 	}
 }
 

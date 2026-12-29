@@ -41,7 +41,7 @@ func Watch(ctx context.Context, changed func(slept time.Duration)) error {
 	reports := make(chan struct{}, 1)
 	var reading sync.WaitGroup
 	reading.Go(func() { stop(readReports(socket, reports)) })
-	w := watcher{look: look, timeAsleep: timeAsleep, changed: changed}
+	w := watcher{look: look, timeAsleep: TimeAsleep, changed: changed}
 	w.run(watching, reports)
 	socket.Close()
 	reading.Wait()
@@ -137,9 +137,9 @@ func sourceFor(destination string) netip.Addr {
 	return conn.LocalAddr().(*net.UDPAddr).AddrPort().Addr()
 }
 
-// timeAsleep returns how long the computer has slept since it was started. Go's own clock stands
+// TimeAsleep returns how long the computer has slept since it was started. Go's own clock stands
 // still during that time.
-func timeAsleep() time.Duration { return readClock(clockWithSleep) - readClock(clockWithoutSleep) }
+func TimeAsleep() time.Duration { return readClock(clockWithSleep) - readClock(clockWithoutSleep) }
 
 func readClock(id int32) time.Duration {
 	var now unix.Timespec

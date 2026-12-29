@@ -83,6 +83,9 @@ type Config struct {
 	// FixedEndpoints means that the Conn finds the way to each peer by itself. The device
 	// then always uses the configured endpoints, wherever it hears from a peer.
 	FixedEndpoints bool
+	// TimeAsleep returns for how long the computer has slept since some moment in the past. Go's
+	// clock doesn't notice. It may be nil, for a computer that never sleeps.
+	TimeAsleep func() time.Duration
 }
 
 // PeerConfig describes one peer.
@@ -117,8 +120,11 @@ type Device struct {
 	peers      atomic.Pointer[peerTable]
 	indices    indexTable
 	handshakes chan handshakeMessage
-	// slept is for how many nanoseconds the computer was asleep since the device was created.
-	slept atomic.Int64
+	// timeAsleep is the function from the Config, or one that returns zero.
+	timeAsleep func() time.Duration
+	// asleep is what timeAsleep returned at the start, or when the device last started over. It
+	// is there because asking the system takes too long to do it for every packet.
+	asleep atomic.Int64
 
 	// mu is held while peers are replaced, started or stopped.
 	mu      sync.Mutex
@@ -149,8 +155,13 @@ func New(config Config, tun TUN, conn Conn, log *slog.Logger) (*Device, error) {
 		filter:         config.Filter,
 		log:            log,
 		fixedEndpoints: config.FixedEndpoints,
+		timeAsleep:     config.TimeAsleep,
 		handshakes:     make(chan handshakeMessage, handshakeQueueSize),
 	}
+	if d.timeAsleep == nil {
+		d.timeAsleep = func() time.Duration { return 0 }
+	}
+	d.asleep.Store(int64(d.timeAsleep()))
 	d.peers.Store(new(peerTable))
 	if err := d.SetPeers(config.Peers); err != nil {
 		return nil, err
@@ -246,12 +257,13 @@ func (d *Device) Peers() []PeerStatus {
 	return all
 }
 
-// Slept tells the device that the computer was asleep, and for how long. Go's clock doesn't
-// notice, but the peers have grown tired of waiting, and may have forgotten their sessions.
-func (d *Device) Slept(duration time.Duration) {
-	d.slept.Add(int64(duration))
+// StartOver tells the device that the computer is in another network now, or was asleep. In the
+// meantime, the peers may have grown tired of waiting, and may have forgotten their sessions.
+func (d *Device) StartOver() {
+	asleep := d.timeAsleep()
+	slept := asleep - time.Duration(d.asleep.Swap(int64(asleep)))
 	for _, p := range d.peers.Load().byKey {
-		p.woke()
+		p.startOver(slept)
 	}
 }
 

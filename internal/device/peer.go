@@ -109,18 +109,21 @@ func (p *peer) start() {
 	}
 }
 
-// woke is the event that the computer was asleep. Nothing that was sent before will be answered
-// any more, so whatever waits for an answer starts over.
-func (p *peer) woke() {
+// startOver is the event that the computer is in another network now, or was asleep for a while.
+func (p *peer) startOver(slept time.Duration) {
 	if !p.begin() {
 		return
 	}
 	defer p.mu.Unlock()
-	unanswered := p.timers.retryHandshake.pending() || p.timers.replaceSession.pending()
+	// The answer to a handshake would go to the old network. A session, on the other hand, can be
+	// used from everywhere. It only has to be replaced if data has been waiting for an answer for
+	// so long that a timer would have said so, but timers stand still during a sleep.
+	repeat := p.timers.retryHandshake.pending() ||
+		p.timers.replaceSession.pending() && slept >= keepaliveTimeout+rekeyTimeout
 	if s := p.keys.current; s != nil && s.age() >= forgetKeysAfter {
-		p.forgetKeys() // Its timer stood still as well.
+		p.forgetKeys()
 	}
-	if unanswered {
+	if repeat {
 		p.lastHandshakeSent = time.Time{}
 		p.startHandshake()
 	}

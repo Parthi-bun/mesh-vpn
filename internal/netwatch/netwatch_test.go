@@ -171,9 +171,9 @@ func TestSystem(t *testing.T) {
 	if ip := sourceFor("127.0.0.1"); ip != netip.MustParseAddr("127.0.0.1") {
 		t.Errorf("packets to this computer come from %v", ip)
 	}
-	before := timeAsleep()
+	before := TimeAsleep()
 	time.Sleep(10 * time.Millisecond)
-	if slept := timeAsleep() - before; slept.Abs() > 5*time.Millisecond {
+	if slept := TimeAsleep() - before; slept.Abs() > 5*time.Millisecond {
 		t.Errorf("the computer has slept for %v during the test", slept)
 	}
 }

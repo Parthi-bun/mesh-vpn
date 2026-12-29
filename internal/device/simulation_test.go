@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -202,6 +203,8 @@ type node struct {
 	wrapConn func(*fakeConn) Conn
 	// fixedEndpoints is part of the configuration.
 	fixedEndpoints bool
+	// asleep is for how many nanoseconds the computer has slept.
+	asleep atomic.Int64
 }
 
 func newNode(t *testing.T, inner, outer string) *node {
@@ -237,7 +240,14 @@ func (n *node) start(t *testing.T, network *network, peers ...PeerConfig) {
 	if n.wrapConn != nil {
 		conn = n.wrapConn(n.conn)
 	}
-	device, err := New(Config{PrivateKey: n.key, MTU: testMTU, Peers: peers, Filter: n.filter, FixedEndpoints: n.fixedEndpoints}, n.tun, conn, log)
+	device, err := New(Config{
+		PrivateKey:     n.key,
+		Peers:          peers,
+		MTU:            testMTU,
+		Filter:         n.filter,
+		FixedEndpoints: n.fixedEndpoints,
+		TimeAsleep:     func() time.Duration { return time.Duration(n.asleep.Load()) },
+	}, n.tun, conn, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,6 +263,9 @@ func (n *node) start(t *testing.T, network *network, peers ...PeerConfig) {
 		}
 	})
 }
+
+// sleep has the node's computer sleep. The device doesn't hear of that by itself.
+func (n *node) sleep(duration time.Duration) { n.asleep.Add(int64(duration)) }
 
 // send passes a packet to the node for another one, as its system would.
 func (n *node) send(to *node, payload string) { n.sendFrom(n.inner, to, payload) }
