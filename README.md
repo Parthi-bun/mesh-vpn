@@ -12,6 +12,18 @@ A VPN written in Go that connects computers directly with each other, even if bo
 | NAT lab with seven kinds of internet access, and a probe that recognises them | Done |
 | Coordination server, signed membership and access rules | Done |
 | NAT traversal and relay | Done |
+| ML-KEM-768 for newly enrolled mesh peers | Experimental |
+| [Tamarin proofs](formal/README.md) of the key exchange and the signed membership | Checked in CI |
+
+## Which traffic gets post-quantum protection?
+
+Someone could record encrypted traffic today and decrypt it once a quantum computer can break X25519. Two members that both joined with this version protect their traffic against that. They first make an ordinary WireGuard connection that can carry nothing but a key exchange. Through it they agree on a new key with Go's [ML-KEM-768](https://pkg.go.dev/crypto/mlkem), and only a second WireGuard handshake that uses this key lets traffic through. Every new session, about every two minutes while traffic flows, repeats both steps. The previous session keeps carrying traffic in the meantime.
+
+The limits:
+
+- It protects recordings, not connections while they are being set up. Members still prove who they are with X25519, so someone who can already break X25519 at that moment could pretend to be a member.
+- The [Tamarin proofs](formal/README.md) are about models of the protocol, not about the Go code, which hasn't been audited.
+- The idea isn't new. Mullvad and NordVPN already add post-quantum keys to WireGuard connections to their own servers, and Rosenpass runs a separate protocol for it. [Decision record 12](docs/decisions/0012-two-handshakes.md) explains what is different here.
 
 ## Which nodes can connect directly?
 
@@ -25,7 +37,7 @@ A VPN written in Go that connects computers directly with each other, even if bo
 | **Symmetric** | | | | | | relay | relay |
 | **UDP blocked** | | | | | | | relay |
 
-Everything else goes through the relay. CI builds these networks with real packets and `nftables`, connects every pair many times, and fails if this table is wrong. With 40 ms for a round trip between two nodes, a direct path is typically in use after 0.1 to 0.2 seconds, and no packet gets lost on the way there. [docs/nat-matrix.md](docs/nat-matrix.md) has the measurements, and the prediction from before the code existed.
+Everything else goes through the relay. CI builds these networks with real packets and `nftables`, connects every pair many times, and fails if this table is wrong. With 40 ms for a round trip between two nodes, a direct path is typically in use after 0.1 to 0.13 seconds, and no packet gets lost on the way there. The first answer to a ping takes 0.3 to 0.5 seconds, because the nodes first have to agree on a post-quantum key. [docs/nat-matrix.md](docs/nat-matrix.md) has the measurements, and the prediction from before the code existed.
 
 ## Development
 
@@ -57,13 +69,21 @@ The lab tests run `meshd` against the Linux kernel's WireGuard and `wireguard-go
 lab/vm.sh run go test -tags lab -count=1 -v ./lab
 ```
 
-Keep `-count=1`: the tests build `meshd` themselves, so Go doesn't notice when it changes and would repeat an old result. Add `-short` to skip the slow ones: one waits for a rekey, which takes two and a half minutes. To run a transfer for much longer:
+Keep `-count=1`: the tests build `meshd` themselves, so Go doesn't notice when it changes and would repeat an old result. Add `-short` to skip the slow ones: the rekey tests take two and a half minutes each. To run a transfer for much longer:
 
 ```bash
 lab/vm.sh run env MESHVPN_SOAK=24h go test -tags lab -count=1 -v -run TestSoak -timeout 25h ./lab
 ```
 
-They also build a whole mesh with the commands described below. While connections are in use, they change its policy, block the direct path, and restart the server or a home router. To run only these tests:
+The mesh has its own loss test. It keeps a TCP connection open and checks both nodes for fresh protected sessions. CI runs it for 150 seconds. For a full day of refreshes, run the following command.
+
+```bash
+lab/vm.sh run env MESHVPN_PQ_SOAK=24h go test -tags lab -count=1 -v -run '^TestMeshRefresh$' -timeout 25h ./lab
+```
+
+The unit tests also run a day of refreshes on a simulated clock. See [formal/README.md](formal/README.md) for the separate proof checks.
+
+The lab tests also build a whole mesh with the commands described below. While connections are in use, they change its policy, block the direct path, and restart the server or a home router. To run only these tests:
 
 ```bash
 lab/vm.sh run go test -tags lab -count=1 -v -run 'Member|Neighbour|PolicyChange|SameCarrier|LostDirectPath|Restart' ./lab
@@ -148,6 +168,16 @@ bin/meshctl admin policy policy.json
 
 Now `sudo bin/meshctl status` lists the other nodes and whether packets to them take a direct path or the relay. `sudo bin/meshctl ping web` checks the connection to one, and `sudo bin/meshctl down` stops the VPN. The next `up` needs no key. If a laptop is stolen, `bin/meshctl admin revoke laptop` cuts it off.
 
+The `POST-QUANTUM` column in `meshctl status` shows the mode for each peer.
+
+| Value | Meaning |
+|---|---|
+| `active` | The current session uses an exchanged ML-KEM key. |
+| `pending` | Both signed claims require protection, but there is no usable session yet. Traffic waits, including after idle expiry. |
+| `no` | At least one enrollment predates ML-KEM, or this is a standalone tunnel. |
+
+**Upgrading an existing mesh.** Upgrade the server and clients before enrolling new nodes. Older binaries reject the new signed field. Existing claims stay valid with their original mode. To opt an old node in, stop it, revoke its old invite, issue a new one and join with a fresh state directory. Both ends must have new claims. Failed negotiations between upgraded nodes never fall back to classical user traffic.
+
 [Decision record 8](docs/decisions/0008-untrusted-server.md) explains what a compromised server can and can't do.
 
 ### A single tunnel
@@ -175,7 +205,7 @@ Then give the device its address inside the tunnel, from another terminal:
 sudo ip address add 10.0.0.1/24 dev mesh0
 ```
 
-The other side can run `meshd` or any other WireGuard implementation.
+The other side can run `meshd` or any other WireGuard implementation. To inspect a standalone tunnel, add `-status-dir /run/meshvpn/mesh0` when starting `meshd` and run `sudo bin/meshctl status -state /run/meshvpn/mesh0`. This optional, private socket is read-only. A configured static preshared key still shows `no` because this mode doesn't run the ML-KEM exchange.
 
 ### What kind of NAT am I behind?
 
@@ -213,7 +243,9 @@ It reports how the NAT assigns ports, whose packets it accepts, and which privat
 | `internal/control` | How nodes and the administrator talk to the server |
 | `internal/filter`, `internal/firewall` | Enforce the access rules |
 | `internal/device` | Sessions, timers and the path of a packet through the tunnel |
-| `internal/noise` | The handshake |
+| `internal/noise` | The WireGuard handshake |
+| `internal/pq` | ML-KEM exchange bound to a handshake and both peers |
+| `formal` | Tamarin models and reproducible proof checks |
 | `internal/cookie`, `internal/ratelimit`, `internal/pace` | Protection against floods |
 | `internal/replay` | Rejection of repeated messages |
 | `internal/allowedips` | Which peer owns which address |

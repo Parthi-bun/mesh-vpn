@@ -61,40 +61,41 @@ Of 28 pairs, 18 connect directly and 10 use the relay.
 
 Each pair of kinds was connected 20 times, always with new nodes and routers. Every attempt had the predicted outcome, and the nodes sent each other 35 pings while they were searching, none of which got lost. The test doesn't just believe the nodes about their paths: the last pings have to take as long as a packet needs on that path.
 
-A packet takes 10 ms between any computer and the internet, so a round trip takes 40 ms on a direct path and 80 ms through the relay. "First answer" is the time until the first ping was answered, including the handshake of the tunnel. "Direct path" is the time from the beginning of the search until packets took it. Both include the work of 15 programs that ran on the same virtual machine for each attempt, with Go's race detector turned on.
+A packet takes 10 ms between any computer and the internet, so a round trip takes 40 ms on a direct path and 80 ms through the relay. "First answer" is the time until the first ping was answered, including both WireGuard handshakes and the ML-KEM exchange. Both nodes must report an active protected session. "Direct path" is the time from the beginning of the search until packets took it. Both include the work of 15 programs that ran on the same virtual machine for each attempt, with Go's race detector turned on.
 
 | Pair | Direct | First answer: median | 95% | Direct path: median | 95% |
 |---|---|---|---|---|---|
-| Public, Public | 20 of 20 | 177 ms | 201 ms | 124 ms | 137 ms |
-| Public, Full cone | 20 of 20 | 182 ms | 224 ms | 123 ms | 138 ms |
-| Public, Address-restricted | 20 of 20 | 181 ms | 207 ms | 123 ms | 134 ms |
-| Public, Port-restricted | 20 of 20 | 187 ms | 214 ms | 123 ms | 140 ms |
-| Public, Carrier-grade | 20 of 20 | 190 ms | 216 ms | 124 ms | 138 ms |
-| Public, Symmetric | 20 of 20 | 183 ms | 231 ms | 124 ms | 132 ms |
-| Public, UDP blocked | 0 of 20 | 194 ms | 259 ms | – | – |
-| Full cone, Full cone | 20 of 20 | 170 ms | 208 ms | 103 ms | 138 ms |
-| Full cone, Address-restricted | 20 of 20 | 164 ms | 202 ms | 103 ms | 118 ms |
-| Full cone, Port-restricted | 20 of 20 | 174 ms | 220 ms | 104 ms | 116 ms |
-| Full cone, Carrier-grade | 20 of 20 | 176 ms | 227 ms | 103 ms | 118 ms |
-| Full cone, Symmetric | 20 of 20 | 178 ms | 223 ms | 106 ms | 119 ms |
-| Full cone, UDP blocked | 0 of 20 | 206 ms | 263 ms | – | – |
-| Address-restricted, Address-restricted | 20 of 20 | 179 ms | 213 ms | 124 ms | 143 ms |
-| Address-restricted, Port-restricted | 20 of 20 | 181 ms | 203 ms | 125 ms | 141 ms |
-| Address-restricted, Carrier-grade | 20 of 20 | 188 ms | 220 ms | 124 ms | 135 ms |
-| Address-restricted, Symmetric | 20 of 20 | 202 ms | 265 ms | 210 ms | 249 ms |
-| Address-restricted, UDP blocked | 0 of 20 | 208 ms | 265 ms | – | – |
-| Port-restricted, Port-restricted | 20 of 20 | 185 ms | 212 ms | 124 ms | 135 ms |
-| Port-restricted, Carrier-grade | 20 of 20 | 186 ms | 210 ms | 125 ms | 137 ms |
-| Port-restricted, Symmetric | 0 of 20 | 198 ms | 274 ms | – | – |
-| Port-restricted, UDP blocked | 0 of 20 | 210 ms | 238 ms | – | – |
-| Carrier-grade, Carrier-grade | 20 of 20 | 184 ms | 232 ms | 124 ms | 136 ms |
-| Carrier-grade, Symmetric | 0 of 20 | 201 ms | 250 ms | – | – |
-| Carrier-grade, UDP blocked | 0 of 20 | 203 ms | 235 ms | – | – |
-| Symmetric, Symmetric | 0 of 20 | 200 ms | 252 ms | – | – |
-| Symmetric, UDP blocked | 0 of 20 | 204 ms | 264 ms | – | – |
-| UDP blocked, UDP blocked | 0 of 20 | 181 ms | 213 ms | – | – |
+| Public, Public | 20 of 20 | 338 ms | 422 ms | 128 ms | 141 ms |
+| Public, Full cone | 20 of 20 | 343 ms | 403 ms | 125 ms | 137 ms |
+| Public, Address-restricted | 20 of 20 | 355 ms | 471 ms | 125 ms | 146 ms |
+| Public, Port-restricted | 20 of 20 | 359 ms | 449 ms | 125 ms | 138 ms |
+| Public, Carrier-grade | 20 of 20 | 371 ms | 445 ms | 125 ms | 138 ms |
+| Public, Symmetric | 20 of 20 | 358 ms | 462 ms | 128 ms | 149 ms |
+| Public, UDP blocked | 0 of 20 | 502 ms | 619 ms | – | – |
+| Full cone, Full cone | 20 of 20 | 320 ms | 389 ms | 106 ms | 117 ms |
+| Full cone, Address-restricted | 20 of 20 | 353 ms | 475 ms | 106 ms | 115 ms |
+| Full cone, Port-restricted | 20 of 20 | 337 ms | 448 ms | 104 ms | 123 ms |
+| Full cone, Carrier-grade | 20 of 20 | 338 ms | 523 ms | 106 ms | 122 ms |
+| Full cone, Symmetric | 20 of 20 | 341 ms | 499 ms | 104 ms | 124 ms |
+| Full cone, UDP blocked | 0 of 20 | 479 ms | 571 ms | – | – |
+| Address-restricted, Address-restricted | 20 of 20 | 342 ms | 536 ms | 126 ms | 145 ms |
+| Address-restricted, Port-restricted | 20 of 20 | 344 ms | 476 ms | 125 ms | 144 ms |
+| Address-restricted, Carrier-grade | 20 of 20 | 368 ms | 533 ms | 129 ms | 149 ms |
+| Address-restricted, Symmetric | 20 of 20 | 401 ms | 621 ms | 223 ms | 278 ms |
+| Address-restricted, UDP blocked | 0 of 20 | 487 ms | 655 ms | – | – |
+| Port-restricted, Port-restricted | 20 of 20 | 332 ms | 477 ms | 127 ms | 141 ms |
+| Port-restricted, Carrier-grade | 20 of 20 | 350 ms | 462 ms | 127 ms | 140 ms |
+| Port-restricted, Symmetric | 0 of 20 | 448 ms | 609 ms | – | – |
+| Port-restricted, UDP blocked | 0 of 20 | 475 ms | 598 ms | – | – |
+| Carrier-grade, Carrier-grade | 20 of 20 | 350 ms | 511 ms | 128 ms | 146 ms |
+| Carrier-grade, Symmetric | 0 of 20 | 456 ms | 632 ms | – | – |
+| Carrier-grade, UDP blocked | 0 of 20 | 474 ms | 609 ms | – | – |
+| Symmetric, Symmetric | 0 of 20 | 447 ms | 622 ms | – | – |
+| Symmetric, UDP blocked | 0 of 20 | 467 ms | 557 ms | – | – |
+| UDP blocked, UDP blocked | 0 of 20 | 456 ms | 561 ms | – | – |
 
-- Through the relay alone, the first answer takes at least two round trips, 160 ms: one for the handshake and one for the ping. If a direct path is found in time, the last part can already take it.
+- Through the relay alone the first answer needs at least four round trips, one for each WireGuard handshake, one for ML-KEM and one for the ping. With 80 ms per round trip and a 20 ms pause before the second initiation, that gives a lower bound of 340 ms. If a direct path is found in time, later packets can already take it.
+- The [previous measurements](https://github.com/Parthi-bun/mesh-vpn/blob/8ca9b2cd6d2fa40980b9a491fe8eeebc5b285833/docs/nat-matrix.md#results) used ordinary WireGuard sessions. The direct and relayed pairings stayed the same.
 - Most direct paths take 120 ms: one round trip through the relay, in which both sides learn the other's addresses, and a direct one, in which the ping is answered.
 - If the side that starts is behind a full cone, it takes 100 ms. The other side's first ping gets in, and arrives before its list does. With a public address it would be the same, but this lab delays the search for a neighbour's hardware address (ARP) as well. With that address known in advance, it took 100 ms too.
 - Address-restricted with symmetric takes longer. The symmetric side's port is unknown, so only its own pings can get through, and the first one arrives before the other side has opened its filter. It takes another one.

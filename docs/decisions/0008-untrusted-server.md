@@ -6,7 +6,7 @@ A node gets in like this:
 
 1. The administrator signs an invite. It contains a name, an address, tags, and a public key made for this purpose. The server gets a copy.
 2. The matching private key is a part of the join key, which goes to the new node directly.
-3. The node creates its own WireGuard key and signs the public half with the key from the invite. The private half never leaves the node.
+3. The node creates its own WireGuard key and signs the public half and its [ML-KEM support](0012-two-handshakes.md) with the key from the invite. The private half never leaves the node.
 4. The server passes both signatures on. Together they prove to every node that the administrator has let this one in.
 
 The server never sees the join key, so it can't use an invite itself.

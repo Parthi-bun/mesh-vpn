@@ -13,3 +13,4 @@ Each file covers one choice that shapes the code: what was chosen, what else was
 9. [JSON over one long request](0009-coordination-protocol.md)
 10. [A packet filter that checks every packet](0010-packet-filter.md)
 11. [Relay first, then a direct path](0011-relay-first.md)
+12. [Two handshakes for a mesh tunnel](0012-two-handshakes.md)
