@@ -37,12 +37,12 @@ import (
 )
 
 const (
-	magic      = "\xffmp\x02" // The last byte is the version.
+	magic      = "\xffmp\x03" // The last byte is the version.
 	labelSize  = 8
 	headerSize = len(magic) + labelSize + chacha20poly1305.NonceSizeX
 	numberSize = 8
 
-	purpose = "meshvpn probe v2"
+	purpose = "meshvpn probe v3"
 
 	// MaxAddresses is how many addresses fit into an offer. Every one of them causes the
 	// receiver to send some packets there.
@@ -80,7 +80,10 @@ type Message interface{ marshal() []byte }
 type (
 	// Ping asks for a Pong, which proves that the peer can be reached at the address that
 	// the ping was sent to.
-	Ping struct{ ID ID }
+	Ping struct {
+		ID      ID
+		Network Network
+	}
 
 	// Pong answers a Ping.
 	Pong struct{ ID ID }
@@ -88,19 +91,31 @@ type (
 	// Offer tells the peer at which addresses this node might be reachable. If WantsReply is
 	// set, the peer should answer with an offer of its own.
 	Offer struct {
+		Network    Network
 		Addresses  []netip.AddrPort
 		WantsReply bool
 	}
 )
 
-func (p Ping) marshal() []byte { return append([]byte{kindPing}, p.ID[:]...) }
+// Network is the number of the network that the sender of a message is in. The sender picks a
+// higher one whenever it moves to another network. That tells the peer that it has probably left
+// all the places where the peer has found it before.
+type Network uint64
+
+const networkSize = 8
+
+func (p Ping) marshal() []byte {
+	return binary.BigEndian.AppendUint64(append([]byte{kindPing}, p.ID[:]...), uint64(p.Network))
+}
 
 func (p Pong) marshal() []byte { return append([]byte{kindPong}, p.ID[:]...) }
 
 func (o Offer) marshal() []byte {
-	b := []byte{kindOffer, 0}
+	b := binary.BigEndian.AppendUint64([]byte{kindOffer}, uint64(o.Network))
 	if o.WantsReply {
-		b[1] = 1
+		b = append(b, 1)
+	} else {
+		b = append(b, 0)
 	}
 	for _, address := range o.Addresses[:min(len(o.Addresses), MaxAddresses)] {
 		ip := address.Addr().As16()
@@ -116,22 +131,22 @@ func unmarshal(b []byte) (Message, error) {
 	}
 	kind, content := b[0], b[1:]
 	switch {
-	case kind == kindPing && len(content) == len(ID{}):
-		return Ping{ID(content)}, nil
+	case kind == kindPing && len(content) == len(ID{})+networkSize:
+		return Ping{ID(content), Network(binary.BigEndian.Uint64(content[len(ID{}):]))}, nil
 	case kind == kindPong && len(content) == len(ID{}):
 		return Pong{ID(content)}, nil
-	case kind == kindOffer && len(content) >= 1:
+	case kind == kindOffer && len(content) >= networkSize+1:
 		return unmarshalOffer(content)
 	}
 	return nil, ErrInvalid
 }
 
 func unmarshalOffer(b []byte) (Message, error) {
-	offer := Offer{WantsReply: b[0] == 1}
-	addresses := b[1:]
-	if b[0] > 1 || len(addresses)%addressSize != 0 || len(addresses) > MaxAddresses*addressSize {
+	wantsReply, addresses := b[networkSize], b[networkSize+1:]
+	if wantsReply > 1 || len(addresses)%addressSize != 0 || len(addresses) > MaxAddresses*addressSize {
 		return nil, ErrInvalid
 	}
+	offer := Offer{Network: Network(binary.BigEndian.Uint64(b)), WantsReply: wantsReply == 1}
 	for ; len(addresses) > 0; addresses = addresses[addressSize:] {
 		ip := netip.AddrFrom16([16]byte(addresses)).Unmap()
 		port := binary.BigEndian.Uint16(addresses[addressSize-2:])
@@ -186,13 +201,14 @@ func (c *Channel) Label() Label { return c.receiveLabel }
 
 // Seal encrypts a message for the peer.
 func (c *Channel) Seal(message Message) []byte {
-	header := make([]byte, headerSize, headerSize+numberSize+2+MaxAddresses*addressSize+chacha20poly1305.Overhead)
+	content := message.marshal()
+	header := make([]byte, headerSize, headerSize+numberSize+len(content)+chacha20poly1305.Overhead)
 	copy(header, magic)
 	copy(header[len(magic):], c.sendLabel[:])
 	nonce := header[len(magic)+labelSize:]
 	rand.Read(nonce)
 	plaintext := binary.BigEndian.AppendUint64(nil, c.nextNumber())
-	return c.send.Seal(header, nonce, append(plaintext, message.marshal()...), nil)
+	return c.send.Seal(header, nonce, append(plaintext, content...), nil)
 }
 
 // nextNumber returns a number that is greater than all before, also those from before a

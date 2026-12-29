@@ -33,10 +33,10 @@ func newChannel(t *testing.T, own, peer *noise.Identity) *Channel {
 }
 
 var messages = []Message{
-	Ping{ID{1, 2, 3}},
+	Ping{ID: ID{1, 2, 3}, Network: 1 << 40},
 	Pong{ID{4, 5, 6}},
 	Offer{},
-	Offer{WantsReply: true, Addresses: []netip.AddrPort{
+	Offer{WantsReply: true, Network: 7, Addresses: []netip.AddrPort{
 		netip.MustParseAddrPort("192.168.1.2:41641"),
 		netip.MustParseAddrPort("[2001:db8::1]:1"),
 	}},

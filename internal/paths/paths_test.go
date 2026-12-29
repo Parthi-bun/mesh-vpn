@@ -1,9 +1,12 @@
 package paths
 
 import (
+	"context"
+	"fmt"
 	"math"
 	"net"
 	"net/netip"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -162,6 +165,137 @@ func TestNATRestart(t *testing.T) {
 		talk(a, b, deadAfter+time.Second)
 		if after := b.Route(a.key).Direct; !isDirect(a, b) || after == before {
 			t.Errorf("a is at %v, and was at %v before its NAT restarted", after, before)
+		}
+	})
+}
+
+// TestMove takes a host to another network during a conversation, as when a laptop goes from
+// Wi-Fi to a phone's hotspot. The other side must not wait until the old path counts as dead.
+func TestMove(t *testing.T) {
+	for _, test := range []struct {
+		from, to, other access
+		direct          bool
+		// longestGap is how long either side may hear nothing.
+		longestGap time.Duration
+	}{
+		// The first ping gets through at once, and tells the other side.
+		{portRestricted, portRestricted, public, true, 200 * time.Millisecond},
+		{portRestricted, symmetric, fullCone, true, 200 * time.Millisecond},
+		// Here the relay is needed, to tell the other side or to carry the datagrams.
+		{portRestricted, portRestricted, portRestricted, true, relayDelay + 300*time.Millisecond},
+		{portRestricted, symmetric, portRestricted, false, relayDelay + 300*time.Millisecond},
+		{public, blocked, public, false, relayDelay + 300*time.Millisecond},
+		{blocked, portRestricted, portRestricted, true, relayDelay + 300*time.Millisecond},
+	} {
+		t.Run(fmt.Sprintf("%s to %s, with %s", test.from.name, test.to.name, test.other.name), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				n := newInternet(t)
+				a, b := n.join(test.from), n.join(test.other)
+				n.start(a, b)
+				talk(a, b, 10*time.Second)
+				a.moveTo(test.to)
+				if gap := talk(a, b, 2*time.Second); gap > test.longestGap {
+					t.Errorf("nothing arrived for %v, want at most %v", gap, test.longestGap)
+				}
+				talk(a, b, deadAfter)
+				if direct := isDirect(a, b); direct != test.direct {
+					t.Errorf("direct = %t, want %t", direct, test.direct)
+				}
+				if to := b.Route(a.key).Direct; to.IsValid() && to.Addr() != a.public {
+					t.Errorf("b sends to %v, but a is at %v now", to, a.public)
+				}
+			})
+		})
+	}
+}
+
+// TestFirstDatagramAfterMove sends one thing right after a move, when there is no way for it yet.
+// It may be the beginning of a handshake, which the tunnel would only repeat seconds later.
+func TestFirstDatagramAfterMove(t *testing.T) {
+	for _, relayed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("relayed=%t", relayed), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				n := newInternet(t)
+				a, b := n.join(portRestricted), n.join(portRestricted)
+				n.start(a, b)
+				talk(a, b, 10*time.Second)
+				if relayed {
+					a.moveTo(portRestricted)
+				} else {
+					// The relay is away, and the network only comes back after a moment.
+					b.leaveRelay()
+					a.leaveRelay()
+					a.Moved()
+					n.setDrop(func(_, _ netip.AddrPort) bool { return true })
+					time.AfterFunc(300*time.Millisecond, func() { n.setDrop(nil) })
+				}
+				a.mustReachWithin(b, 300*time.Millisecond+punchInterval+4*oneWay)
+			})
+		})
+	}
+}
+
+// TestNewsOfMoveComesFirst looks at what a host sends to the relay after a move. The peer has to
+// hear about the move before anything else, or its first answer goes to the old network.
+func TestNewsOfMoveComesFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(portRestricted), n.join(portRestricted)
+		n.start(a, b)
+		talk(a, b, 10*time.Second)
+		a.leaveRelay()
+		a.Moved()
+		a.send(b, "hello")
+
+		near, far := net.Pipe()
+		var isProbe []bool
+		go relay.NewLink(far).Run(t.Context(), func(_ context.Context, _ noise.PublicKey, datagram []byte) {
+			_, probe := probe.LabelOf(datagram)
+			isProbe = append(isProbe, probe)
+		})
+		go a.UseRelay(t.Context(), near)
+		synctest.Wait()
+		if want := []bool{true, false}; !slices.Equal(isProbe, want) {
+			t.Errorf("probes among the first datagrams: %v, want %v", isProbe, want)
+		}
+	})
+}
+
+// TestFalseAlarm has a host believe that it has moved, although everything is as before. That
+// mustn't disturb a conversation, nor the search for a path.
+func TestFalseAlarm(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(portRestricted), n.join(portRestricted)
+		n.start(a, b)
+		a.Moved()
+		a.connectRelay()
+		talk(a, b, time.Second)
+		before := a.Route(b.key).Direct
+		if !isDirect(a, b) {
+			t.Fatal("there is no direct path")
+		}
+		a.Moved()
+		if gap := talk(a, b, time.Minute); gap > 200*time.Millisecond {
+			t.Errorf("nothing arrived for %v", gap)
+		}
+		if after := a.Route(b.key).Direct; after != before {
+			t.Errorf("the path has changed from %v to %v", before, after)
+		}
+	})
+}
+
+// TestMoveWithoutRelay moves a host while the server is away.
+func TestMoveWithoutRelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(portRestricted), n.join(public)
+		n.start(a, b)
+		talk(a, b, 10*time.Second)
+		b.leaveRelay()
+		a.moveTo(portRestricted)
+		if gap := talk(a, b, 2*time.Second); gap > 200*time.Millisecond {
+			t.Errorf("nothing arrived for %v", gap)
 		}
 	})
 }
@@ -686,12 +820,17 @@ func TestRemovedPeer(t *testing.T) {
 }
 
 func TestChoose(t *testing.T) {
+	now := time.Now()
 	newPath := func(port uint16, latency time.Duration, proven bool) *path {
-		return &path{address: netip.AddrPortFrom(netip.MustParseAddr("192.0.2.1"), port), latency: latency, proven: proven}
+		address := netip.AddrPortFrom(netip.MustParseAddr("192.0.2.1"), port)
+		return &path{address: address, latency: latency, proven: proven, lastAnswer: now}
 	}
 	ms := time.Millisecond
 	slow, fast, candidate := newPath(1, 40*ms, true), newPath(2, 20*ms, true), newPath(3, 0, false)
 	similar, lan, lan2 := newPath(4, 35*ms, true), newPath(5, 2*ms, true), newPath(6, ms, true)
+	silent, silent2 := newPath(7, 20*ms, true), newPath(8, 19*ms, true)
+	silent.question(now)
+	silent2.question(now)
 	for name, tc := range map[string]struct {
 		current *path
 		paths   []*path
@@ -705,13 +844,16 @@ func TestChoose(t *testing.T) {
 		"twice as fast, but only by a millisecond": {lan, []*path{lan, lan2}, lan},
 		"the current one has died":                 {fast, []*path{slow, candidate}, slow},
 		"all have died":                            {fast, nil, nil},
+		"the current one is in doubt":              {silent, []*path{silent, slow, silent2}, slow},
+		"all are in doubt":                         {silent, []*path{silent, silent2, candidate}, silent},
+		"a faster one is in doubt":                 {slow, []*path{slow, silent}, slow},
 	} {
 		t.Run(name, func(t *testing.T) {
 			paths := make(map[netip.AddrPort]*path)
 			for _, p := range tc.paths {
 				paths[p.address] = p
 			}
-			if got := choose(tc.current, paths); got != tc.want {
+			if got := choose(tc.current, paths, now); got != tc.want {
 				t.Errorf("choose() = %+v, want %+v", got, tc.want)
 			}
 		})

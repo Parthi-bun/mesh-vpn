@@ -74,6 +74,7 @@ type Conn struct {
 	incoming chan datagram
 	peers    atomic.Pointer[peerTable]
 	relay    atomic.Pointer[relay.Link] // Nil while there is no connection.
+	network  atomic.Uint64              // A probe.Network.
 
 	// closed is closed after failure has been set.
 	closed  chan struct{}
@@ -137,6 +138,7 @@ func New(config Config) *Conn {
 		})
 	}
 	c.peers.Store(newPeerTable())
+	c.enterNetwork()
 	return c
 }
 
@@ -288,6 +290,29 @@ func (c *Conn) UseRelay(ctx context.Context, stream io.ReadWriteCloser) error {
 		}
 	})
 }
+
+// Moved tells the connection that this computer is in another network than before, or was asleep
+// for a while. Nothing that it knows about paths can be relied on then. That includes the
+// connection to the relay, so the caller has to open a new one after this.
+func (c *Conn) Moved() {
+	c.enterNetwork()
+	c.relay.Store(nil)
+	c.mu.Lock()
+	c.external = externalAddresses{}
+	c.mu.Unlock()
+	notify(c.lookAgain)
+	for _, p := range c.peers.Load().byKey {
+		p.moved()
+	}
+}
+
+// enterNetwork gives the network that this computer is in a number, which is higher than all
+// before, also those from before a restart.
+func (c *Conn) enterNetwork() {
+	c.network.Store(max(c.network.Load()+1, uint64(time.Now().UnixMilli())))
+}
+
+func (c *Conn) currentNetwork() probe.Network { return probe.Network(c.network.Load()) }
 
 // HasRelay reports whether there is a connection to a relay.
 func (c *Conn) HasRelay() bool { return c.relay.Load() != nil }

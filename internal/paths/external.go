@@ -28,29 +28,37 @@ const (
 // as long as they are unknown.
 type externalAddresses struct{ ipv4, ipv6 netip.AddrPort }
 
-// watchExternalAddress asks the STUN server until ctx is cancelled.
+// watchExternalAddress asks the STUN server, again and again, until ctx is cancelled.
 func (c *Conn) watchExternalAddress(ctx context.Context) {
 	if c.config.STUNServer == "" {
 		return
 	}
-	for {
-		servers := c.findServer(ctx)
+	for ctx.Err() == nil {
+		// If there is a reason to look again, the answer to the last question isn't worth
+		// waiting for. It may have been asked in a network that is gone.
+		attempt, giveUp := context.WithCancel(ctx)
 		var asking sync.WaitGroup
-		for _, server := range servers {
-			asking.Go(func() {
-				if address := c.ask(ctx, server); address.IsValid() {
-					c.setExternal(address)
-				}
-			})
-		}
-		asking.Wait()
+		asking.Go(func() { c.findExternalAddress(attempt) })
 		select {
 		case <-ctx.Done():
-			return
 		case <-time.After(externalInterval):
 		case <-c.lookAgain:
 		}
+		giveUp()
+		asking.Wait()
 	}
+}
+
+func (c *Conn) findExternalAddress(ctx context.Context) {
+	var asking sync.WaitGroup
+	for _, server := range c.findServer(ctx) {
+		asking.Go(func() {
+			if address := c.ask(ctx, server); address.IsValid() {
+				c.setExternal(address)
+			}
+		})
+	}
+	asking.Wait()
 }
 
 // findServer returns up to one IPv4 and one IPv6 address of the STUN server.
@@ -142,7 +150,7 @@ func (c *Conn) setExternal(address netip.AddrPort) {
 	}
 	c.log.Info("external address found", "address", address)
 	for _, p := range c.peers.Load().byKey {
-		p.moved()
+		p.addressChanged()
 	}
 }
 

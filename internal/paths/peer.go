@@ -22,9 +22,10 @@ const (
 	// from forgetting it, which some do after 30 seconds.
 	pingInterval = time.Second
 
-	// If a path has been silent for doubtAfter, datagrams also go through the relay, just in
-	// case. The tunnel ignores whatever arrives twice. After deadAfter, the path is given up.
-	// The same time is how long a candidate has to give a first answer.
+	// If a path has been silent for doubtAfter, the search for another one begins. Until there
+	// is one, datagrams also go through the relay, just in case. The tunnel ignores whatever
+	// arrives twice. After deadAfter, the path is given up. The same time is how long a
+	// candidate has to give a first answer.
 	doubtAfter = 2500 * time.Millisecond
 	deadAfter  = 5 * time.Second
 
@@ -68,6 +69,20 @@ type path struct {
 
 func (p *path) silent(now time.Time) time.Duration { return now.Sub(p.lastAnswer) }
 
+// inDoubt reports whether a path that used to work may have stopped working.
+func (p *path) inDoubt(now time.Time) bool { return p.silent(now) >= doubtAfter }
+
+// question puts a path in doubt, or gives a candidate a new chance. Only the answers to later
+// pings count.
+func (p *path) question(now time.Time) {
+	p.lastAnswer = now
+	if p.proven {
+		p.lastAnswer = now.Add(-doubtAfter)
+	}
+	p.nextPing = now
+	clear(p.pings)
+}
+
 // peer is everything known about the ways to one peer.
 //
 // All of its work happens in step, which does whatever is due. Events change what is known and
@@ -92,6 +107,7 @@ type peer struct {
 	current *path          // Nil if datagrams go through the relay.
 	last    netip.AddrPort // The last path that was proven. It may be from before a restart.
 	heard   netip.AddrPort // Where the last ping came from. Nothing is proven about it.
+	network probe.Network  // The one that the peer is in, or zero if it hasn't said so yet.
 	since   time.Time      // When the search for a direct path began.
 	search  time.Duration  // How long it took.
 
@@ -101,8 +117,9 @@ type peer struct {
 	lastHandshake time.Time // When the tunnel last started one, or answered one.
 	distrustUntil time.Time
 
-	// held is the last datagram, if there was neither a direct path nor a relay for it. It is
-	// most likely the beginning of a handshake, which would take seconds to repeat.
+	// held is the last datagram, if there was neither a relay nor a direct path that can be
+	// relied on. It is most likely the beginning of a handshake, which would take seconds to
+	// repeat.
 	held []byte
 }
 
@@ -179,8 +196,8 @@ func (p *peer) send(datagram []byte) {
 	if isHandshake(datagram) {
 		p.noteHandshake(now)
 	}
-	sent := p.current != nil && p.conn.sendDirect(p.current.address, datagram)
-	if !sent || p.current.silent(now) > doubtAfter || now.Before(p.distrustUntil) {
+	sent := p.current != nil && p.conn.sendDirect(p.current.address, datagram) && !p.current.inDoubt(now)
+	if !sent || now.Before(p.distrustUntil) {
 		sent = p.conn.sendRelayed(p.key, datagram) || sent
 	}
 	p.held = nil // This datagram is newer.
@@ -208,7 +225,8 @@ func (p *peer) receiveProbe(datagram []byte, source netip.AddrPort) {
 		if !source.IsValid() {
 			return // Pings are about direct paths.
 		}
-		p.conn.sendDirect(source, p.probes.Seal(probe.Pong(message))) // The same ID.
+		p.conn.sendDirect(source, p.probes.Seal(probe.Pong{ID: message.ID}))
+		p.noteNetwork(message.Network, now)
 		// The peer may be here without knowing it, if its NAT has picked a new port.
 		p.heard = source
 		if p.awake(now) {
@@ -219,6 +237,7 @@ func (p *peer) receiveProbe(datagram []byte, source netip.AddrPort) {
 	case probe.Offer:
 		p.wake(now)
 		p.helpUntil = now.Add(deadAfter)
+		p.noteNetwork(message.Network, now)
 		if message.WantsReply { // First, because this also finds out which addresses are its own.
 			p.offer(false)
 			// The peer knows everything now, so there is no hurry to tell it again.
@@ -237,21 +256,36 @@ func (p *peer) receiveProbe(datagram []byte, source netip.AddrPort) {
 func (p *peer) relayConnected() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.held != nil && p.conn.sendRelayed(p.key, p.held) {
-		p.held = nil
-	}
-	if now := time.Now(); p.inUse(now) && p.current == nil {
+	if now := time.Now(); p.inUse(now) && p.needsPath(now) {
 		p.searchNow(now)
 		p.step()
 	}
+	// This comes second, because the peer's answer has to find this node. If it has moved, the
+	// search tells the peer so.
+	if p.held != nil && p.conn.sendRelayed(p.key, p.held) {
+		p.held = nil
+	}
 }
 
-// moved is the event that this node has a new external address.
+// addressChanged is the event that this node has a new external address.
+func (p *peer) addressChanged() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if now := time.Now(); p.awake(now) {
+		p.offer(p.needsPath(now))
+	}
+}
+
+// moved is the event that this node is in another network now, or was asleep for a while.
 func (p *peer) moved() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.awake(time.Now()) {
-		p.offer(p.current == nil)
+	now := time.Now()
+	p.questionPaths(now)
+	p.lastHandshake, p.distrustUntil = time.Time{}, time.Time{} // These were about the old network.
+	if p.awake(now) {
+		p.searchNow(now)
+		p.step()
 	}
 }
 
@@ -271,6 +305,28 @@ func (p *peer) awake(now time.Time) bool {
 func (p *peer) wake(now time.Time) {
 	if !p.awake(now) {
 		p.since = now
+	}
+}
+
+// needsPath reports whether there is no direct path, or none that can be relied on.
+func (p *peer) needsPath(now time.Time) bool { return p.current == nil || p.current.inDoubt(now) }
+
+// noteNetwork finds out whether the peer has moved to another network.
+func (p *peer) noteNetwork(network probe.Network, now time.Time) {
+	if network <= p.network {
+		return // Also if this message is older than others, and was slow.
+	}
+	if p.network != 0 {
+		p.log.Info("peer is in another network now")
+		p.questionPaths(now)
+	}
+	p.network = network
+}
+
+// questionPaths has all paths prove themselves again, because one of the two nodes has moved.
+func (p *peer) questionPaths(now time.Time) {
+	for _, path := range p.paths {
+		path.question(now)
 	}
 }
 
@@ -303,11 +359,15 @@ func (p *peer) step() {
 	maps.DeleteFunc(p.paths, func(_ netip.AddrPort, path *path) bool {
 		return path.silent(now) >= deadAfter
 	})
-	p.use(choose(p.current, p.paths), now)
+	p.use(choose(p.current, p.paths, now), now)
+	if p.held != nil && !p.needsPath(now) {
+		p.conn.sendDirect(p.current.address, p.held)
+		p.held = nil
+	}
 
 	// Only the side that has something to send keeps searching. If both did it for the sake
 	// of the other, neither would ever stop.
-	if p.current == nil && p.inUse(now) && !now.Before(p.nextOffer) {
+	if p.needsPath(now) && p.inUse(now) && !now.Before(p.nextOffer) {
 		p.lookForPeer(now)
 	}
 
@@ -362,10 +422,6 @@ func (p *peer) use(next *path, now time.Time) {
 		p.log.Info("direct path changed", "from", previous.address, "to", next.address, "latency", next.latency)
 	}
 	notify(p.conn.found)
-	if p.held != nil {
-		p.conn.sendDirect(next.address, p.held)
-		p.held = nil
-	}
 }
 
 // searchNow makes the next step begin a new search.
@@ -375,9 +431,11 @@ func (p *peer) searchNow(now time.Time) {
 
 // offer tells the peer where this node might be reachable.
 func (p *peer) offer(wantsReply bool) {
-	if p.probes != nil {
-		p.conn.sendRelayed(p.key, p.probes.Seal(probe.Offer{Addresses: p.conn.candidates(), WantsReply: wantsReply}))
+	if p.probes == nil {
+		return
 	}
+	offer := probe.Offer{Network: p.conn.currentNetwork(), Addresses: p.conn.candidates(), WantsReply: wantsReply}
+	p.conn.sendRelayed(p.key, p.probes.Seal(offer))
 }
 
 // try makes an address a candidate, and has it pinged at once.
@@ -408,10 +466,10 @@ func (p *peer) ping(path *path, now time.Time) {
 	path.pings[id] = now
 	path.hurry, path.hurried = false, path.hurry
 	path.nextPing = now.Add(punchInterval)
-	if path.proven && path.silent(now) < doubtAfter {
+	if path.proven && !path.inDoubt(now) {
 		path.nextPing = now.Add(pingInterval)
 	}
-	p.conn.sendDirect(path.address, p.probes.Seal(probe.Ping{ID: id}))
+	p.conn.sendDirect(path.address, p.probes.Seal(probe.Ping{ID: id, Network: p.conn.currentNetwork()}))
 }
 
 // answered notes that the peer has answered a ping. That it came from the address that was

@@ -19,23 +19,33 @@ const (
 //
 // Any direct path is better than the relay, even a slower one: the relay is shared by
 // everybody, and it uses TCP, where one lost packet holds up all that follow.
-func choose(current *path, paths map[netip.AddrPort]*path) *path {
-	var fastest *path
+func choose(current *path, paths map[netip.AddrPort]*path, now time.Time) *path {
+	var best *path
 	for _, p := range paths {
-		if p.proven && (fastest == nil || p.compare(fastest) < 0) {
-			fastest = p
+		if p.proven && (best == nil || p.compare(best, now) < 0) {
+			best = p
 		}
 	}
-	if fastest == nil || current == nil || paths[current.address] != current {
-		return fastest // There is nothing to choose, or the current path has died.
+	if best == nil || current == nil || paths[current.address] != current {
+		return best // There is nothing to choose, or the current path has died.
 	}
-	if gain := current.latency - fastest.latency; gain < max(minGain, current.latency/minGainFraction) {
+	if current.inDoubt(now) && !best.inDoubt(now) {
+		return best
+	}
+	if gain := current.latency - best.latency; gain < max(minGain, current.latency/minGainFraction) {
 		return current
 	}
-	return fastest
+	return best
 }
 
-// compare puts faster paths first. The address only makes the order unambiguous.
-func (p *path) compare(other *path) int {
+// compare puts reliable paths before those in doubt, and faster paths before slower ones. The
+// address only makes the order unambiguous.
+func (p *path) compare(other *path, now time.Time) int {
+	if doubt := p.inDoubt(now); doubt != other.inDoubt(now) {
+		if doubt {
+			return 1
+		}
+		return -1
+	}
 	return cmp.Or(cmp.Compare(p.latency, other.latency), p.address.Compare(other.address))
 }

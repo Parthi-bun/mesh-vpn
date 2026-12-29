@@ -2,6 +2,7 @@ package paths
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"net"
@@ -66,7 +67,8 @@ type internet struct {
 	// tap sees everything that hosts send directly to each other.
 	tap func(data []byte)
 	// sent counts the packets that hosts have sent directly, except to the STUN server.
-	sent int
+	sent  int
+	moves int // How often a host has moved to another network.
 }
 
 func newInternet(t *testing.T) *internet {
@@ -91,6 +93,7 @@ type host struct {
 	nextPort  uint16
 
 	relayStream net.Conn
+	leaveRelay  func()
 	received    chan string
 }
 
@@ -124,13 +127,17 @@ func (n *internet) joinAs(key noise.PrivateKey, kind access) *host {
 		h.private = h.public
 	}
 	h.Conn = New(Config{
-		Identity:       identity,
-		Socket:         h.socket(),
-		Port:           hostPort,
-		Mesh:           netip.MustParsePrefix("10.90.0.0/16"),
-		STUNServer:     stunServer.String(),
-		LocalAddresses: func() ([]netip.Addr, error) { return []netip.Addr{h.private}, nil },
-		Log:            slog.New(slog.DiscardHandler),
+		Identity:   identity,
+		Socket:     h.socket(),
+		Port:       hostPort,
+		Mesh:       netip.MustParsePrefix("10.90.0.0/16"),
+		STUNServer: stunServer.String(),
+		LocalAddresses: func() ([]netip.Addr, error) {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			return []netip.Addr{h.private}, nil
+		},
+		Log: slog.New(slog.DiscardHandler),
 	})
 	n.mu.Lock()
 	n.hosts = append(n.hosts, h)
@@ -165,9 +172,39 @@ func (n *internet) connect(hosts ...*host) {
 func (h *host) connectRelay() {
 	near, far := net.Pipe()
 	h.relayStream = near
+	ctx, cancel := context.WithCancel(h.net.Context())
+	h.leaveRelay = cancel
 	go h.net.relay.Serve(h.net.Context(), h.key, far)
-	go h.UseRelay(h.net.Context(), near)
+	go h.UseRelay(ctx, silentStream{near})
 	synctest.Wait()
+}
+
+// silentStream can only be closed on one side. The other isn't told, as if the network in
+// between had gone away.
+type silentStream struct{ net.Conn }
+
+func (s silentStream) Close() error { return s.SetDeadline(time.Now()) }
+
+// relayDelay is how long it takes to connect to the relay again: a few round trips.
+const relayDelay = 8 * oneWay
+
+// moveTo takes the host to another network, where it has another address. Its connection to the
+// relay dies, and it opens a new one.
+func (h *host) moveTo(kind access) {
+	h.net.mu.Lock()
+	h.net.moves++
+	number := byte(100 + h.net.moves)
+	h.access, h.lan = kind, int(number)
+	h.private = netip.AddrFrom4([4]byte{192, 168, number, 2})
+	h.public = netip.AddrFrom4([4]byte{198, 51, 100, number})
+	if !kind.translated {
+		h.private = h.public
+	}
+	h.net.mu.Unlock()
+	h.forgetMappings()
+	h.leaveRelay()
+	h.Moved()
+	time.AfterFunc(relayDelay, h.connectRelay)
 }
 
 // receiveAll plays the tunnel's part.
@@ -193,9 +230,14 @@ func (h *host) send(to *host, text string) {
 // mustReach requires that a datagram arrives soon, whatever way it takes.
 func (h *host) mustReach(to *host) {
 	h.net.Helper()
+	h.mustReachWithin(to, 10*oneWay)
+}
+
+func (h *host) mustReachWithin(to *host, limit time.Duration) {
+	h.net.Helper()
 	text := fmt.Sprint("hello at ", time.Now())
 	h.send(to, text)
-	timeout := time.After(10 * oneWay)
+	timeout := time.After(limit)
 	for {
 		select {
 		case got := <-to.received:
