@@ -20,12 +20,14 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"meshvpn/internal/control"
 	"meshvpn/internal/device"
 	"meshvpn/internal/filter"
 	"meshvpn/internal/jsonfile"
+	"meshvpn/internal/netwatch"
 	"meshvpn/internal/noise"
 	"meshvpn/internal/pace"
 	"meshvpn/internal/paths"
@@ -54,8 +56,14 @@ type Config struct {
 	MTU int
 	// OpenTUN creates the network interface with the node's address.
 	OpenTUN func(address netip.Prefix) (device.TUN, error)
-	Log     *slog.Logger
+	// WatchNetwork calls changed when this computer gets into another network or wakes up, until
+	// ctx is cancelled. If it is nil, the operating system is asked.
+	WatchNetwork WatchNetwork
+	Log          *slog.Logger
 }
+
+// WatchNetwork is a function like [netwatch.Watch].
+type WatchNetwork func(ctx context.Context, changed func(slept time.Duration)) error
 
 // node is a running node.
 type node struct {
@@ -66,6 +74,7 @@ type node struct {
 	device   *device.Device
 	filter   *filter.Filter
 	log      *slog.Logger
+	stay     atomic.Pointer[stay]
 
 	mu        sync.Mutex
 	view      *view
@@ -74,9 +83,26 @@ type node struct {
 	problem   error // Why there is no connection to the server.
 }
 
+// stay is the time that this computer spends in one network. It ends with a move to another
+// one, or with a sleep. Connections from before are of no use then, but nothing says so.
+type stay struct {
+	context.Context
+	end context.CancelCauseFunc
+}
+
+var errMoved = errors.New("this computer is in another network now, or was asleep")
+
+func newStay(ctx context.Context) *stay {
+	here, end := context.WithCancelCause(ctx)
+	return &stay{here, end}
+}
+
 // Run runs a node until ctx is cancelled or somebody calls Stop, neither of which is an
 // error.
 func Run(ctx context.Context, config Config) error {
+	if config.WatchNetwork == nil {
+		config.WatchNetwork = netwatch.Watch
+	}
 	unlock, err := lock(config.Dir)
 	if err != nil {
 		return err
@@ -93,8 +119,10 @@ func Run(ctx context.Context, config Config) error {
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	n.stay.Store(newStay(ctx))
 	var helpers sync.WaitGroup
 	helpers.Go(n.paths.Run) // Until the device closes it.
+	helpers.Go(func() { n.watchNetwork(ctx, config.WatchNetwork) })
 	helpers.Go(func() { n.followServer(ctx) })
 	helpers.Go(func() { n.useRelay(ctx) })
 	helpers.Go(func() { n.savePaths(ctx) })
@@ -188,51 +216,77 @@ func (n *node) save() {
 	}
 }
 
+// watchNetwork has everything start over at once when this computer gets into another network or
+// wakes up. Otherwise each part would first wait in vain for answers. It returns when ctx is
+// cancelled.
+func (n *node) watchNetwork(ctx context.Context, watch WatchNetwork) {
+	err := watch(ctx, func(slept time.Duration) { n.moved(ctx, slept) })
+	if ctx.Err() == nil {
+		n.log.Warn("can only notice another network by the lack of answers", "error", err)
+	}
+}
+
+// moved is the event that this computer is in another network, or was asleep for a while.
+func (n *node) moved(ctx context.Context, slept time.Duration) {
+	n.log.Info("starting over in another network", "slept", slept)
+	// From here on, all paths have to prove themselves again, and whatever is sent before one
+	// has done so is kept for the new connection to the relay.
+	n.paths.Moved()
+	// This may send handshakes, so it comes after the paths.
+	if slept > 0 {
+		n.device.Slept(slept)
+	}
+	// This replaces the connections to the server and the relay. It comes last, because the
+	// paths would take a new connection to the relay for the old one.
+	n.stay.Swap(newStay(ctx)).end(errMoved)
+}
+
 // followServer keeps the node up to date until ctx is cancelled.
 func (n *node) followServer(ctx context.Context) {
 	client := control.NewClient(n.identity.Server)
 	updates := pace.Pacer{Burst: updateBurst, Interval: updateInterval}
-	keepTrying(ctx, func(succeeded func()) {
-		err := client.Watch(ctx, control.Token(n.identity.Token), func(network control.Network) {
+	n.keepTrying(ctx, n.disconnected, func(ctx context.Context, succeeded func()) error {
+		return client.Watch(ctx, control.Token(n.identity.Token), func(network control.Network) {
 			succeeded()
 			if updates.Wait(ctx) == nil {
 				n.update(network)
 			}
 		})
-		if ctx.Err() == nil {
-			n.disconnected(err)
-		}
 	})
 }
 
 // useRelay keeps the node connected to the relay until ctx is cancelled.
 func (n *node) useRelay(ctx context.Context) {
 	client := control.NewClient(n.identity.Server)
-	keepTrying(ctx, func(succeeded func()) {
+	failed := func(err error) { n.log.Warn("no connection to the relay", "error", err) }
+	n.keepTrying(ctx, failed, func(ctx context.Context, succeeded func()) error {
 		stream, err := client.Relay(ctx, control.Token(n.identity.Token))
-		if err == nil {
-			succeeded()
-			n.log.Info("connected to the relay")
-			err = n.paths.UseRelay(ctx, stream)
+		if err != nil {
+			return err
 		}
-		if ctx.Err() == nil {
-			n.log.Warn("no connection to the relay", "error", err)
-		}
+		succeeded()
+		n.log.Info("connected to the relay")
+		return n.paths.UseRelay(ctx, stream)
 	})
 }
 
-// keepTrying repeats an attempt until ctx is cancelled. The pauses in between get longer,
-// but start over after an attempt that has called succeeded.
-func keepTrying(ctx context.Context, attempt func(succeeded func())) {
+// keepTrying repeats an attempt until ctx is cancelled, and says why each has failed. The pauses
+// in between get longer, but start over after an attempt that has called succeeded. When this
+// computer moves to another network, the attempt ends, and the next one follows at once.
+func (n *node) keepTrying(ctx context.Context, failed func(error), attempt func(ctx context.Context, succeeded func()) error) {
 	delay := minRetryDelay
 	for ctx.Err() == nil {
-		attempt(func() { delay = minRetryDelay })
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(delay/2 + rand.N(delay/2)):
+		here := n.stay.Load()
+		err := attempt(here, func() { delay = minRetryDelay })
+		if ctx.Err() == nil {
+			failed(cmp.Or(context.Cause(here), err))
 		}
-		delay = min(2*delay, maxRetryDelay)
+		select {
+		case <-here.Done():
+			delay = minRetryDelay
+		case <-time.After(delay/2 + rand.N(delay/2)):
+			delay = min(2*delay, maxRetryDelay)
+		}
 	}
 }
 

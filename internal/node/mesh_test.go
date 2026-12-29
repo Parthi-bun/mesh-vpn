@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"meshvpn/internal/control"
@@ -124,7 +125,9 @@ type testNode struct {
 	dir     string
 	address netip.Addr
 	tun     *fakeTUN
-	stop    func()
+	// moves tells the node that it is in another network now, and for how long it was asleep.
+	moves chan time.Duration
+	stop  func()
 }
 
 // newDir returns a directory whose path is short enough for a socket.
@@ -152,15 +155,16 @@ func (m *mesh) join(name, address string) *testNode {
 // start runs the node until stop is called, or the test ends.
 func (n *testNode) start() {
 	n.Helper()
-	n.tun = newFakeTUN()
+	n.tun, n.moves = newFakeTUN(), make(chan time.Duration)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
 		done <- Run(ctx, Config{
-			Dir:     n.dir,
-			MTU:     1420,
-			OpenTUN: func(netip.Prefix) (device.TUN, error) { return n.tun, nil },
-			Log:     slog.New(slog.DiscardHandler),
+			Dir:          n.dir,
+			MTU:          1420,
+			OpenTUN:      func(netip.Prefix) (device.TUN, error) { return n.tun, nil },
+			WatchNetwork: n.watchNetwork,
+			Log:          slog.New(slog.DiscardHandler),
 		})
 	}()
 	n.stop = sync.OnceFunc(func() {
@@ -170,6 +174,17 @@ func (n *testNode) start() {
 		}
 	})
 	n.Cleanup(n.stop)
+}
+
+func (n *testNode) watchNetwork(ctx context.Context, changed func(slept time.Duration)) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case slept := <-n.moves:
+			changed(slept)
+		}
+	}
 }
 
 // waitUntil waits for a node to reach a certain state.
@@ -412,6 +427,84 @@ func TestServerAway(t *testing.T) {
 
 	m.serve(m.coordinator.Handler(m.server.Fingerprint))
 	laptop.waitUntil("it is connected again", hasPeers(1))
+}
+
+// TestMove takes a laptop to another network, and then has it sleep. Its connections still look
+// fine, but it must not rely on them any more.
+func TestMove(t *testing.T) {
+	t.Parallel()
+	m := newMesh(t)
+	m.stopServer()
+	requests := make(chan string, 100)
+	handler := m.coordinator.Handler(m.server.Fingerprint)
+	m.serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.URL.Path
+		handler.ServeHTTP(w, r)
+	}))
+	laptop, web := m.join("laptop", "10.90.0.1/16"), m.join("web", "10.90.0.3/16")
+	m.setPolicy(policy.Policy{Version: 1, Rules: allowDNS})
+	for _, n := range []*testNode{laptop, web} {
+		n.waitUntil("it knows everything", func(s Status) bool { return hasPeers(1)(s) && hasPolicy(1)(s) })
+	}
+	laptop.mustReach(web, 1000, 53)
+	for _, slept := range []time.Duration{0, time.Hour} {
+		for len(requests) > 0 {
+			<-requests
+		}
+		laptop.moves <- slept
+		for missing := []string{control.WatchPath, control.RelayPath}; len(missing) > 0; {
+			select {
+			case path := <-requests:
+				missing = slices.DeleteFunc(missing, func(p string) bool { return p == path })
+			case <-time.After(patience):
+				t.Fatalf("after %v of sleep: no new connection for %v", slept, missing)
+			}
+		}
+		laptop.mustReach(web, 1000, 53)
+		laptop.waitUntil("it is connected again", hasPeers(1))
+	}
+}
+
+// TestRetries has a node try in vain to connect. It does so less and less often, but at once
+// after it has got into another network.
+func TestRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		n := &node{}
+		n.stay.Store(newStay(ctx))
+		attempts := make(chan struct{})
+		go n.keepTrying(ctx, func(error) {}, func(ctx context.Context, _ func()) error {
+			select {
+			case attempts <- struct{}{}:
+			case <-ctx.Done():
+			}
+			return errors.New("no network")
+		})
+		nextAttempt := func() time.Duration {
+			start := time.Now()
+			<-attempts
+			return time.Since(start)
+		}
+
+		nextAttempt()
+		var pauses []time.Duration
+		for range 10 {
+			pauses = append(pauses, nextAttempt())
+		}
+		if first, last := pauses[0], pauses[9]; first > minRetryDelay || last < maxRetryDelay/2 || last > maxRetryDelay {
+			t.Errorf("the pauses between attempts were %v", pauses)
+		}
+
+		time.Sleep(time.Millisecond) // This is in the middle of a pause.
+		n.stay.Swap(newStay(ctx)).end(errMoved)
+		if pause := nextAttempt(); pause != 0 {
+			t.Errorf("the first attempt in another network came after %v", pause)
+		}
+		if pause := nextAttempt(); pause > minRetryDelay {
+			t.Errorf("the second attempt in another network came %v later", pause)
+		}
+	})
 }
 
 // TestRevoked removes a stolen laptop.
