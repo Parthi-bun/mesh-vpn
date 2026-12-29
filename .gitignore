@@ -3,3 +3,5 @@
 *.pcap
 *.test
 .DS_Store
+# deploy/backup.sh saves the private key of a server.
+*.tar.gz
