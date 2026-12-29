@@ -3,6 +3,7 @@ package natprobe
 import (
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -17,10 +18,22 @@ func TestParseTraceroute(t *testing.T) {
  5  10.1.2.3  219.602 ms
 `
 	want := []netip.Addr{netip.MustParseAddr("192.168.1.1"), netip.MustParseAddr("100.64.3.1")}
-	if got := parseTraceroute(output); !slices.Equal(got, want) {
+	if got := parseTraceroute(output, netip.MustParseAddr("192.0.2.1")); !slices.Equal(got, want) {
 		t.Errorf("routers: %v, want %v", got, want)
 	}
-	if got := parseTraceroute(""); got == nil || len(got) > 0 {
+	// A server in a private network isn't one of the routers.
+	if got := parseTraceroute(output, want[1]); !slices.Equal(got, want[:1]) {
+		t.Errorf("routers on the way to %v: %v, want %v", want[1], got, want[:1])
+	}
+	if got := parseTraceroute("", want[0]); got == nil || len(got) > 0 {
 		t.Errorf("routers without any output: %v, want an empty list", got)
+	}
+}
+
+// TestTraceroute requires that the real program prints what the parser expects.
+func TestTraceroute(t *testing.T) {
+	out, err := traceroute(t.Context(), netip.MustParseAddr("127.0.0.1"))
+	if err != nil || !strings.Contains(out, "\n 1  127.0.0.1  ") {
+		t.Errorf("the way to this computer itself: %q, %v", out, err)
 	}
 }
