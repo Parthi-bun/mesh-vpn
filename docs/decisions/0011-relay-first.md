@@ -38,6 +38,7 @@ This happens in a layer of its own, `internal/paths`, below the WireGuard code. 
 - Pairs that depend on the relay send WireGuard over TCP. If packets get lost between a node and the relay, everything behind them waits, and TCP inside the tunnel notices.
 - When the relay can't keep up with a node, it drops packets instead of storing them, as any router would. Otherwise the delay would grow without limit. All senders share the queue for a node, so a busy one can crowd out the others.
 - If the relay is gone as well, a node keeps trying the last addresses at which it has seen the peer. It also remembers one of them for the next start.
+- When a computer moves to another network, nobody has to wait for any of these times. [Record 14](0014-starting-over-after-a-move.md) describes what happens instead.
 - A node that has nothing to send still asks for its external address every 20 seconds, and exchanges a few bytes with the relay every 5 seconds. Otherwise nobody could reach it.
 - Pings use different keys from the tunnel's packets, although both come from the same long-term key. They have no forward secrecy: someone who steals that key can read recorded pings and lists of addresses. Each has a number and is accepted only once, so nobody can use a recorded one to pretend that a peer is somewhere.
 - A member that has turned hostile can suggest any addresses, and others then ping them: up to 32 at a time, with at most ten small packets per second each. Addresses that make no sense, such as the node's own or those inside the mesh, are ignored.

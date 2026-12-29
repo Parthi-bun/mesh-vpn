@@ -40,6 +40,19 @@ The limits:
 
 Everything else goes through the relay. CI builds these networks with real packets and `nftables`, connects every pair many times, and fails if this table is wrong. With 40 ms for a round trip between two nodes, a direct path is typically in use after 0.1 to 0.13 seconds, and no packet gets lost on the way there. The first answer to a ping takes 0.3 to 0.5 seconds, because the nodes first have to agree on a post-quantum key. [docs/nat-matrix.md](docs/nat-matrix.md) has the measurements, and the prediction from before the code existed.
 
+## What happens when a laptop moves to another network?
+
+Connections inside the mesh go on. The laptop's node notices the move at once, tells the others through the relay, and finds a new direct path if there is one. In the lab, a TCP connection to a computer behind a port-restricted NAT stands still for about a quarter of a second:
+
+| The laptop moves from home to | Path there | Pause: median | Longest | On the way back: median | Longest |
+|---|---|---|---|---|---|
+| Public | direct | 265 ms | 446 ms | 242 ms | 454 ms |
+| Port-restricted | direct | 241 ms | 441 ms | 245 ms | 413 ms |
+| Symmetric | relay | 243 ms | 377 ms | 236 ms | 330 ms |
+| UDP blocked | relay | 247 ms | 376 ms | 243 ms | 365 ms |
+
+CI repeats each of these moves 20 times. As above, a round trip between two nodes takes 40 ms. A real laptop also needs time to join the other network, and until then nobody can do anything. [Decision record 14](docs/decisions/0014-starting-over-after-a-move.md) explains what happens in which order, and what is different after a sleep.
+
 ## Development
 
 Most tests of the whole VPN need Linux. On macOS, `lab/vm.sh` manages a small virtual machine using [Lima](https://lima-vm.io) (`brew install lima`):
@@ -90,10 +103,10 @@ lab/vm.sh run env MESHVPN_PQ_SOAK=24h go test -tags lab -count=1 -v -run '^TestM
 
 The unit tests also run a day of refreshes on a simulated clock. See [formal/README.md](formal/README.md) for the separate proof checks.
 
-The lab tests also build a whole mesh with the commands described below. While connections are in use, they change its policy, block the direct path, and restart the server or a home router. To run only these tests:
+The lab tests also build a whole mesh with the commands described below. While connections are in use, they move a laptop to another network, change the policy, block the direct path, and restart the server or a home router. To run only these tests:
 
 ```bash
-lab/vm.sh run go test -tags lab -count=1 -v -run 'Member|Neighbour|PolicyChange|SameCarrier|LostDirectPath|Restart' ./lab
+lab/vm.sh run go test -tags lab -count=1 -v -run 'Member|Neighbour|PolicyChange|SameCarrier|Move|LostDirectPath|Restart' ./lab
 ```
 
 This connects every pair in the table above 20 times, which takes a minute and a half:
@@ -183,7 +196,7 @@ The `POST-QUANTUM` column in `meshctl status` shows the mode for each peer.
 | `pending` | Both signed claims require protection, but there is no usable session yet. Traffic waits, including after idle expiry. |
 | `no` | At least one enrollment predates ML-KEM, or this is a standalone tunnel. |
 
-**Upgrading an existing mesh.** Upgrade the server and clients before enrolling new nodes. Older binaries reject the new signed field. Existing claims stay valid with their original mode. To opt an old node in, stop it, revoke its old invite, issue a new one and join with a fresh state directory. Both ends must have new claims. Failed negotiations between upgraded nodes never fall back to classical user traffic.
+**Upgrading an existing mesh.** Upgrade the server and clients before enrolling new nodes. Older binaries reject the new signed field. Existing claims stay valid with their original mode. To opt an old node in, stop it, revoke its old invite, issue a new one and join with a fresh state directory. Both ends must have new claims. Failed negotiations between upgraded nodes never fall back to classical user traffic. Nodes with different versions may only reach each other through the relay.
 
 [Decision record 8](docs/decisions/0008-untrusted-server.md) explains what a compromised server can and can't do.
 
@@ -252,6 +265,7 @@ It reports how the NAT assigns ports, whose packets it accepts, and which privat
 | `internal/node` | Keeps a node in line with the mesh, and remembers it |
 | `internal/paths`, `internal/probe` | Find a direct path to each peer, and use the relay until then |
 | `internal/relay` | Passes on packets between nodes |
+| `internal/netwatch` | Notices when this computer gets into another network or wakes up |
 | `internal/membership`, `internal/policy`, `internal/signed` | What the administrator decides and signs |
 | `internal/admin` | The administrator's key and record of decisions |
 | `internal/control` | How nodes and the administrator talk to the server |

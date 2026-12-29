@@ -1,0 +1,34 @@
+# 14. Starting over after a move
+
+**Decision:** When a computer gets into another network or wakes up, its node gives up everything that depended on the old network, at once. It tells its peers, and doesn't wait until something times out.
+
+**What happens, in this order**
+
+1. The kernel reports that interfaces, addresses or routes have changed. The node then looks at the address from which packets leave for the internet. If it is a different one, the computer has moved.
+2. No path can be relied on any more. Packets still take the direct one, which may have survived, but also the relay.
+3. If the computer was asleep, sessions that are too old by now are deleted, and unanswered handshakes start over.
+4. The node opens new connections to the server and the relay, and asks for its external address again.
+5. Once the relay is there, the peers get the new list of addresses. It contains a number that grows with every move. So they know that the path they are using leads to the old network, and send their packets through the relay as well.
+6. Both sides ping each other's addresses, as they did at the beginning, until a direct path works.
+
+**Considered**
+
+- *Waiting for the lack of answers.* That is still what happens if nobody reports the move, for example when a home router restarts. But it takes 2.5 seconds until packets also go through the relay, and longer until a dead connection to the relay is noticed.
+- *Any change of an address counts as a move.* Other programs add interfaces all the time, for containers and virtual machines, and IPv6 addresses change regularly to protect their owner's privacy. Every connection would pause for nothing.
+- *Understanding the reports.* Linux and macOS have different formats for them, with many details. It takes a tenth of a millisecond to look at the result instead, which is the same on both.
+- *A message that says "I have moved".* It could get lost, or arrive late and be about an earlier move. Every ping and every list of addresses now contains the number of the network, and a peer compares it with the highest one that it has seen.
+- *Asking peers to use both networks for a while.* When a laptop leaves the house, its Wi-Fi is often gone before the hotspot is there, so there is nothing to use both of.
+
+**Sleep**
+
+Go's clock stands still while a computer sleeps, on Linux as well as on macOS, and so do all timers. But both systems have a second clock that goes on. The node compares the two every second. After a sleep of more than five seconds, it starts over as if it had moved, even if the network is still the same: NATs and peers have forgotten it by then. Sessions count the sleep as a part of their age.
+
+**Consequences**
+
+- In the lab, a TCP connection pauses for about 0.25 seconds when one side moves, and in 160 moves it was never more than 0.46. With this design, 0.2 seconds are the minimum: three round trips of 40 ms until the relay is connected (TCP, TLS and the request), and one of 80 ms through the relay to the peer.
+- A real computer needs additional time to join a Wi-Fi network and to get an address there. Until then, nobody can do anything.
+- If the computer gets the same address in the other network within ten milliseconds, nobody notices the move. Then it takes a few seconds, as before.
+- The way to the internet is what counts. In a network that has no such way, but leads to the server, a move is noticed late.
+- The number is based on the time, so that it also grows when a node restarts. A peer can therefore tell when a computer has moved, which its new address would reveal anyway.
+- Pings have a new format. Nodes with an earlier version ignore them, and can only be reached through the relay until they are updated.
+- Moves are tested in the lab with real networks, and on a Mac. Sleep is only tested with a simulated clock, because no test can send a rented computer to sleep and wake it up again.
