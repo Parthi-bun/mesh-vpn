@@ -11,4 +11,4 @@
 
 - The production code has no trace of its tests. An hour of protocol time takes milliseconds.
 - The simulated network must use channels, because `synctest` can't tell when a goroutine is waiting for a real socket.
-- Go reads the monotonic clock, which stops while a Linux machine is suspended. After waking up, a node may believe that a session is still fresh when its peer has already dropped it. The node notices the silence and starts a new handshake 15 seconds later.
+- Go reads the monotonic clock, which stands still while a computer sleeps. A simulated clock can't show what that does to a node, so another test really sends a computer to sleep. [Decision record 14](0014-starting-over-after-a-move.md) explains both.

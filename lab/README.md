@@ -78,3 +78,9 @@ Some things can't be tested in a namespace, such as names, which belong to the w
 | `TestForeignNames` | Linux | The computer gets into a network that claims to know the name of a member. |
 
 The first two and `TestConflict` also compare the interfaces, routes, firewall rules and DNS settings with those from before. The neighbour is simulated with a pair of `feth` interfaces, the two ends of a virtual cable, which macOS has for its own tests.
+
+## How sleep is tested
+
+A namespace can't sleep. So `sleep.sh` starts a virtual laptop with QEMU, which joins a mesh and then writes 20 lines per second to its host, over a single TCP connection. The script sends it to sleep twice, for 20 seconds and for 200, which is longer than a session lives. Each time, the next line has to arrive within two seconds after waking up.
+
+This needs Linux with KVM. The host becomes a member as well, and isn't cleaned up afterwards, so CI does this on a computer that is thrown away.

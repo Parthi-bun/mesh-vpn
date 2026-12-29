@@ -70,6 +70,25 @@ jobs:
       - name: This computer as a member of a mesh
         run: lab/local/run.sh
 
+  sleep:
+    name: Sleep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends \
+            cloud-image-utils nftables qemu-system-x86 socat
+          sudo chmod 666 /dev/kvm # So that QEMU doesn't need root.
+      - name: Send a virtual laptop to sleep
+        run: lab/sleep.sh
+
   proofs:
     name: Tamarin proofs
     runs-on: ubuntu-24.04
