@@ -249,13 +249,15 @@ It reports how the NAT assigns ports, whose packets it accepts, and which privat
 
 ### How well does the mesh connect from here?
 
-This connects to another node 20 times, and prints a row for a table like [the one from the lab](docs/nat-matrix.md#results). It takes about three minutes.
+This connects to another node 20 times, and prints a row for a table like [the one from the lab](docs/nat-matrix.md#results). It takes about three minutes, and longer if attempts fail. The row says how many did, and how many pings got lost.
 
 ```bash
 sudo bin/meshctl measure -network "Home Wi-Fi" web
 ```
 
-Each time, it restarts the VPN with a new port, and without any memory of earlier paths. The other node and all NATs on the way then see a computer that has never been there. Open connections through the mesh don't survive this. The kind of NAT comes from `natprobe`, with the server from above.
+Each time, it restarts the VPN with a new port, and without any memory of earlier paths. For the NATs on the way, this is a computer that has never been there. The other node still remembers the last attempt, though, so the time until there is a direct path can differ from the one of a first contact. In the lab, that added 0.1 seconds for one of five pairs of NATs, and nothing for the others. The kind of NAT comes from `natprobe`, with the server from above.
+
+Open connections through the mesh don't survive this. At the end, the VPN is on, as after `meshctl up`. If you press Ctrl+C before that, it may be off. If systemd looks after your node, hand it back with `sudo systemctl restart meshd`.
 
 ### Limits
 

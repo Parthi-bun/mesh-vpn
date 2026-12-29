@@ -134,19 +134,15 @@ func connectEveryPair(t *testing.T) map[pair]measure.Attempt {
 		if there.Direct.IsValid() {
 			wantTrip = directTrip
 		}
-		firstAnswer, roundTrip, err := measure.ReadPings(out)
+		result, err := measure.ReadPings(out)
 		if err != nil {
 			t.Fatalf("%s and %s: %v\n%s", p.a, p.b, err, out)
 		}
-		if roundTrip < wantTrip || roundTrip >= wantTrip+tolerance {
-			t.Errorf("%s and %s: the last round trips took %v, want %v (direct: %t)", p.a, p.b, roundTrip, wantTrip, there.Direct.IsValid())
+		result.Direct, result.Search = there.Direct.IsValid(), max(there.Search, back.Search)
+		if result.RoundTrip < wantTrip || result.RoundTrip >= wantTrip+tolerance {
+			t.Errorf("%s and %s: the last round trips took %v, want %v (direct: %t)", p.a, p.b, result.RoundTrip, wantTrip, result.Direct)
 		}
-		results[p] = measure.Attempt{
-			FirstAnswer: firstAnswer,
-			RoundTrip:   roundTrip,
-			Direct:      there.Direct.IsValid(),
-			Search:      max(there.Search, back.Search),
-		}
+		results[p] = result
 	}
 	return results
 }

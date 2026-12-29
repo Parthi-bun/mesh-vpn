@@ -19,7 +19,7 @@ import (
 // peerTimeout is how long to wait after a start until the relay and the other node are there.
 const peerTimeout = 30 * time.Second
 
-// errUnreachable means that an attempt has failed, although the VPN runs.
+// errUnreachable means that an attempt has failed, although the VPN runs. That is a result as well.
 var errUnreachable = errors.New("no connection")
 
 // measureNode connects to another node again and again, each time from scratch, and prints a table
@@ -43,79 +43,81 @@ func measureNode(ctx context.Context, args []string) error {
 		return cmp.Or(err, errors.New(`this computer isn't in a mesh yet: run "meshctl up" first`))
 	}
 	peer := flags.Arg(0)
-	nat := kindOfNAT(ctx, *server)
+	nat, err := kindOfNAT(ctx, *server)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "can't find out the kind of NAT: %v\n", err)
+	}
 
 	var attempts []measure.Attempt
-	failures := 0
 	for i := range *rounds {
 		attempt, err := connect(ctx, dir, *name, peer)
-		if errors.Is(err, errUnreachable) && len(attempts) > 0 {
-			failures++ // It has worked before, so this is a result as well.
-			fmt.Fprintf(os.Stderr, "%d of %d: %v\n", i+1, *rounds, err)
-			continue
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, errUnreachable) {
 			return err
 		}
 		attempts = append(attempts, attempt)
-		fmt.Fprintf(os.Stderr, "%d of %d: %s\n", i+1, *rounds, describeAttempt(attempt))
+		outcome := describeAttempt(attempt)
+		if err != nil {
+			outcome = err.Error()
+		}
+		fmt.Fprintf(os.Stderr, "%d of %d: %s\n", i+1, *rounds, outcome)
 	}
 
-	var trips []time.Duration
-	for _, attempt := range attempts {
-		trips = append(trips, attempt.RoundTrip)
-	}
-	fmt.Printf("| Network | NAT | To | %s | Round trip |\n|---|---|---|---|---|---|---|---|---|\n", measure.Columns)
-	fmt.Printf("| %s | %s | %s | %s | %s |\n", *network, nat, peer, measure.Row(attempts), measure.Percentile(trips, 50))
-	if failures > 0 {
-		fmt.Printf("\n%d more attempts failed.\n", failures)
+	fmt.Print(measure.Table(*network, nat, peer, attempts))
+	if later, err := kindOfNAT(ctx, *server); err == nil && later != nat {
+		fmt.Printf("\nAt the end, the kind of NAT was %q. If this computer has changed networks, measure again.\n", later)
 	}
 	return nil
 }
 
-func kindOfNAT(ctx context.Context, server string) string {
+// kindOfNAT returns "unknown" together with an error.
+func kindOfNAT(ctx context.Context, server string) (string, error) {
+	const unknown = "unknown"
 	address, err := net.ResolveUDPAddr("udp4", server)
-	if err == nil {
-		var report *natprobe.Report
-		if report, err = natprobe.Discover(ctx, address.AddrPort()); err == nil {
-			return report.Kind()
-		}
+	if err != nil {
+		return unknown, err
 	}
-	fmt.Fprintf(os.Stderr, "can't find out the kind of NAT: %v\n", err)
-	return "unknown"
+	report, err := natprobe.Discover(ctx, address.AddrPort())
+	if err != nil {
+		return unknown, err
+	}
+	if !report.UDP && !report.TCP443 {
+		return unknown, fmt.Errorf("%s doesn't answer: it may be down, or this network blocks UDP", server)
+	}
+	return report.Kind(), nil
 }
 
 // connect restarts the VPN as if it had never been in touch with anyone, and pings another node
 // until there is a direct path or won't be one.
 func connect(ctx context.Context, dir, interfaceName, peer string) (measure.Attempt, error) {
-	var attempt measure.Attempt
+	none := measure.Attempt{Failed: true}
 	if err := restart(ctx, dir, interfaceName); err != nil {
-		return attempt, err
+		return none, err
 	}
 	p, err := waitForPeer(ctx, dir, peer)
 	if err != nil {
-		return attempt, err
+		return none, err
 	}
 	ping := measure.PingCommand(p.Address)
 	out, err := exec.CommandContext(ctx, ping[0], ping[1:]...).Output()
 	if ctx.Err() != nil {
-		return attempt, ctx.Err()
+		return none, ctx.Err()
 	}
 	if _, failed := errors.AsType[*exec.ExitError](err); failed {
-		return attempt, fmt.Errorf("%w to %s: it may be offline, or no rule allows icmp", errUnreachable, peer)
+		return none, fmt.Errorf("%w to %s: it may be offline, or no rule allows icmp", errUnreachable, peer)
 	}
 	if err != nil {
-		return attempt, err
+		return none, err
 	}
-	if attempt.FirstAnswer, attempt.RoundTrip, err = measure.ReadPings(string(out)); err != nil {
-		return attempt, fmt.Errorf("%w to %s: %w", errUnreachable, peer, err)
+	attempt, err := measure.ReadPings(string(out))
+	if err != nil {
+		return none, fmt.Errorf("%w to %s: %w", errUnreachable, peer, err)
 	}
 	s, err := node.GetStatus(ctx, dir)
 	if err != nil {
-		return attempt, err
+		return none, err
 	}
 	if p, err = findPeer(s, peer); err != nil {
-		return attempt, err
+		return none, err
 	}
 	attempt.Direct, attempt.Search = p.Direct.IsValid(), p.Search
 	return attempt, nil
@@ -160,6 +162,6 @@ func describeAttempt(a measure.Attempt) string {
 	if a.Direct {
 		path = fmt.Sprintf("direct after %d ms", a.Search.Milliseconds())
 	}
-	return fmt.Sprintf("first answer after %d ms, %s, %d ms for a round trip",
-		a.FirstAnswer.Milliseconds(), path, a.RoundTrip.Milliseconds())
+	return fmt.Sprintf("first answer after %d ms, %s, %d ms for a round trip, %d of %d pings lost",
+		a.FirstAnswer.Milliseconds(), path, a.RoundTrip.Milliseconds(), a.Lost, measure.Pings)
 }
