@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -18,8 +19,8 @@ import (
 // often begins by deleting all rules, whoever they belong to, when it is reloaded.
 const refreshInterval = 10 * time.Second
 
-// rules replace those with the same name, if there are any left from a crash. The first
-// protects the node's address. The second drops packets that pretend to come from a member.
+// rules replace those with the same name, if there are any. The first one protects the node's
+// address. The second drops packets that pretend to come from a member.
 const rules = `
 table ip %[1]s
 delete table ip %[1]s
@@ -33,40 +34,56 @@ table ip %[1]s {
 }
 `
 
-// Protection is in force until Remove is called.
+// remove is a script that removes the rules. Its first line is for the case that somebody else has
+// already done so.
+const remove = `nft -f - <<END
+table ip $1
+delete table ip $1
+END
+`
+
+// Protection is in force until Remove is called or the process ends.
 type Protection struct {
-	table       string
-	owner       net.Listener
+	cleaner     *cleaner
 	stopRefresh func()
 }
 
-// Protect makes sure that packets for the address, or from the network around it, only arrive
-// through one interface. Linux itself accepts them on any. It needs the nft command, and fails if
-// the address is protected already.
-func Protect(interfaceName string, address netip.Prefix, log *slog.Logger) (*Protection, error) {
+// protect needs the nft command.
+func protect(interfaceName string, address netip.Prefix, log *slog.Logger) (*Protection, error) {
 	table := "meshvpn_" + strings.ReplaceAll(address.Addr().String(), ".", "_")
-	owner, err := own(table)
+	lock, err := acquire(table)
 	if err != nil {
-		return nil, fmt.Errorf("protecting %v from other networks: %w (is it in use already?)", address.Addr(), err)
+		return nil, fmt.Errorf("%w (is it in use already?)", err)
+	}
+	defer lock.Close() // From then on, only the cleaner holds it.
+	cleaner, err := startCleaner(lock, remove, table)
+	if err != nil {
+		return nil, err
 	}
 	script := fmt.Sprintf(rules, table, interfaceName, address.Addr(), address.Masked())
 	if err := nft(context.Background(), script); err != nil {
-		return nil, errors.Join(fmt.Errorf("protecting %v from other networks: %w", address.Addr(), err), owner.Close())
+		return nil, errors.Join(err, cleaner.clean())
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	var refreshing sync.WaitGroup
 	refreshing.Go(func() { refresh(ctx, script, log) })
-	return &Protection{table: table, owner: owner, stopRefresh: func() {
+	return &Protection{cleaner, func() {
 		cancel()
 		refreshing.Wait()
 	}}, nil
 }
 
-// own makes sure that no other process uses the same table. Otherwise that one would lose its
-// protection when this one ends. The kernel allows only one socket with a name in each network
-// namespace, which is also where the table is. The "@" keeps the name out of the file system,
-// so nothing is left after a crash.
-func own(table string) (net.Listener, error) { return net.Listen("unix", "@"+table) }
+// acquire returns a lock that nobody else can get until every process has closed it. The kernel
+// allows only one socket with a name in each network namespace, which is also where the rules are.
+// The "@" keeps the name out of the file system, so nothing is left after a crash.
+func acquire(name string) (*os.File, error) {
+	socket, err := net.ListenUnix("unix", &net.UnixAddr{Name: "@" + name, Net: "unix"})
+	if err != nil {
+		return nil, err
+	}
+	defer socket.Close()
+	return socket.File()
+}
 
 func refresh(ctx context.Context, script string, log *slog.Logger) {
 	ticker := time.NewTicker(refreshInterval)
@@ -86,9 +103,7 @@ func refresh(ctx context.Context, script string, log *slog.Logger) {
 // Remove undoes Protect.
 func (p *Protection) Remove() error {
 	p.stopRefresh()
-	// The first line is for the case that somebody else has deleted the table.
-	script := fmt.Sprintf("table ip %[1]s\ndelete table ip %[1]s", p.table)
-	return errors.Join(nft(context.Background(), script), p.owner.Close())
+	return p.cleaner.clean()
 }
 
 // nft applies all changes in a script, or none.

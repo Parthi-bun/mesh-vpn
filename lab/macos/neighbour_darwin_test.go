@@ -170,7 +170,7 @@ func TestNeighbour(t *testing.T) {
 	m.mustPing(t)
 
 	// Without the rules, all of these packets arrive. So nothing else has kept them away.
-	run(t, "pfctl", "-a", "com.apple/meshvpn."+m.interfaceName(t), "-F", "rules")
+	run(t, "pfctl", "-a", "com.apple/meshvpn."+m.own.String(), "-F", "rules")
 	for _, f := range forbidden {
 		if !l.arrives(t, f.from, f.to) {
 			t.Errorf("even without the rules, a packet %s doesn't arrive", f.what)
