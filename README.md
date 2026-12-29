@@ -152,6 +152,8 @@ The file that it creates contains the key and a record of all your decisions. Ke
 sudo bin/mesh-control -admin PUBLIC_KEY -host control.example.com:443 -data ./control
 ```
 
+[deploy/README.md](deploy/README.md) shows how to install it on a rented server with a single command, so that it also runs after a reboot.
+
 **3. Tell your computer** about the server:
 
 ```bash
@@ -259,7 +261,7 @@ Each time, it restarts the VPN with a new port, and without any memory of earlie
 
 - The mesh is IPv4 only. The tunnels between nodes can use IPv6.
 - There is one relay, in the coordination server. Far away from it, relayed connections are slow.
-- Nodes don't start by themselves after a reboot. Run `meshctl up`, or have a service manager run `meshd -state /var/lib/meshvpn`. On macOS, the directory is `/var/db/meshvpn`.
+- Nodes don't start by themselves after a reboot. Run `meshctl up`, or have a service manager run `meshd -state /var/lib/meshvpn`, as [deploy/meshd.service](deploy/meshd.service) does. On macOS, the directory is `/var/db/meshvpn`.
 - On Linux, names need `systemd-resolved`. Programs that don't ask the system for names, such as some browsers, may not find them. [Decision record 15](docs/decisions/0015-a-dns-server-for-the-mesh.md) has the details.
 - Clocks have to be roughly right, and must not go back. Peers ignore handshakes that seem to be older than the last one, as WireGuard always does.
 - On a computer with several addresses, packets leave from the one that the routing table prefers, even if the peer has called another.
@@ -298,6 +300,7 @@ Each time, it restarts the VPN with a new port, and without any memory of earlie
 | `internal/measure` | Describes how quickly nodes connect, for the lab and for real networks |
 | `internal/stun` | The messages that tell a node its public address |
 | `lab` | Integration tests in Linux network namespaces, and on a real computer |
+| `deploy` | Installs the coordination server on a rented computer |
 
 [docs/decisions](docs/decisions/README.md) explains the choices behind the design.
 

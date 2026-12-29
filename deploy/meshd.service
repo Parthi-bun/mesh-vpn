@@ -1,0 +1,16 @@
+[Unit]
+Description=Member of a mesh
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+# "meshctl up" creates this file when it joins a mesh.
+ConditionPathExists=/var/lib/meshvpn/identity.json
+
+[Service]
+ExecStart=/usr/local/bin/meshd -state /var/lib/meshvpn
+# "meshctl down" stops it for good, but a crash doesn't.
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

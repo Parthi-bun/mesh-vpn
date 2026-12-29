@@ -1,0 +1,43 @@
+[Unit]
+Description=Coordination server and relay of a mesh
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+# deploy/server.sh writes this file.
+EnvironmentFile=/etc/default/mesh-control
+ExecStart=/usr/local/bin/mesh-control -admin ${ADMIN} -host ${HOST} -data /var/lib/mesh-control
+Restart=always
+RestartSec=2
+
+# It belongs to a user that only exists while it runs, and can only change its own directory.
+DynamicUser=yes
+StateDirectory=mesh-control
+StateDirectoryMode=0700
+UMask=0077
+# Of everything that root may do, it only needs ports below 1024.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+PrivateDevices=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target
