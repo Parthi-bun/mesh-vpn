@@ -36,11 +36,13 @@ type Client struct {
 
 // NewClient returns a client that only accepts the server with the right fingerprint.
 func NewClient(server Server) *Client {
-	// This uses HTTP/1.1, which opens a new connection after every failure. HTTP/2 could
-	// go on using one that has died without a sign.
+	// This uses HTTP/1.1 with a new connection for every request. HTTP/2, or a connection that
+	// was kept, could have died without a sign, for example in a network that this computer has
+	// left. Go would even keep one that was begun for an earlier request, since cancelled.
 	return &Client{server: server, http: &http.Client{CheckRedirect: refuseRedirects, Transport: &http.Transport{
 		DialContext:         (&net.Dialer{Timeout: requestTimeout}).DialContext,
 		TLSHandshakeTimeout: requestTimeout,
+		DisableKeepAlives:   true,
 		// A hostile server could send little that turns into a lot.
 		DisableCompression: true,
 		TLSClientConfig: &tls.Config{

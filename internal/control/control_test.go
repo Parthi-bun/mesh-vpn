@@ -1,17 +1,21 @@
 package control
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"meshvpn/internal/membership"
 	"meshvpn/internal/signed"
 )
 
@@ -77,6 +81,49 @@ func TestRedirect(t *testing.T) {
 		err := NewClient(address).Watch(t.Context(), NewToken(), nil)
 		if refusal, ok := errors.AsType[*Error](err); !ok || refusal.Status != status {
 			t.Errorf("Watch() = %v, want a refusal with status %d", err, status)
+		}
+	}
+}
+
+// TestConnections has a client send a request, change its mind while the connection is being made,
+// and send another one. In between, the computer may have moved to another network. So the second
+// request must not use a connection from before.
+func TestConnections(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, "{}")
+	}))
+	connecting, goOn := make(chan struct{}, 10), make(chan struct{})
+	var connections atomic.Int32
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+			connecting <- struct{}{}
+			<-goOn
+		}
+	}
+	server.StartTLS()
+	defer server.Close()
+	client := NewClient(Server{Host: server.Listener.Addr().String(), Fingerprint: FingerprintOf(server.Certificate())})
+	join := func(ctx context.Context) error {
+		_, err := client.Join(ctx, membership.ID{}, signed.Document{}, NewToken())
+		return err
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	first := make(chan error, 1)
+	go func() { first <- join(ctx) }()
+	<-connecting
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Errorf("Join() = %v after it was cancelled", err)
+	}
+	close(goOn)
+	for i := range 3 {
+		if err := join(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := connections.Load(); got != int32(i+2) {
+			t.Errorf("after %d more requests, there have been %d connections", i+1, got)
 		}
 	}
 }
