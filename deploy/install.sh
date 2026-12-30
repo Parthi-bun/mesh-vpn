@@ -2,7 +2,7 @@
 # Installs the programs next to this script, and updates them if they are there already. With
 # systemd, it also installs their services.
 #
-#   sudo ./install.sh                          for a member of a mesh
+#   sudo ./install.sh                          for a member of a mesh, and for every update
 #   sudo ./install.sh PUBLIC_KEY NAME[:PORT]   for the coordination server, which starts at once
 #
 # PUBLIC_KEY is what "meshctl admin init" has printed. NAME:PORT is how the nodes reach the server.
@@ -45,8 +45,10 @@ if [ -d /etc/polkit-1/rules.d ]; then
 fi
 install -m 644 mesh-control.service meshd.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl try-restart meshd
-[ $# = 2 ] || exit 0
+if [ $# = 0 ]; then
+	systemctl try-restart mesh-control meshd # If they run already, this is an update.
+	exit 0
+fi
 
 printf 'ADMIN=%s\nHOST=%s\n' "$key" "$host" >/etc/default/mesh-control
 systemctl enable --quiet mesh-control

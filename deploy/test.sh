@@ -108,6 +108,15 @@ run=$(run_of meshd)
 [ "$(run_of meshd)" != "$run" ] || fail "meshd still runs the old program"
 connected "after the update"
 
+echo "== Updating both programs from an archive"
+deploy/package.sh linux "$(go env GOARCH)" "$files/programs.tar.gz"
+tar -C "$files" -xzf "$files/programs.tar.gz"
+server=$(run_of mesh-control) member=$(run_of meshd)
+sudo "$files/mesh-vpn/install.sh"
+[ "$(run_of mesh-control)" != "$server" ] || fail "mesh-control still runs the old program"
+[ "$(run_of meshd)" != "$member" ] || fail "meshd still runs the old program"
+connected "after the update from an archive"
+
 echo "== Losing the server's data, and continuing with a copy"
 copy=$files/copy.tar.gz
 deploy/backup.sh "$login" "$copy"
