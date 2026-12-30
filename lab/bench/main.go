@@ -51,6 +51,16 @@ func run(ctx context.Context, args []string, output io.Writer) (err error) {
 	if n := flags.NArg(); n != 0 && n != 2 {
 		return fmt.Errorf("there have to be two computers, not %d", n)
 	}
+	meshes := 0
+	for _, v := range vpns {
+		if v.isMesh {
+			meshes++
+		}
+	}
+	if flags.NArg() > 0 && meshes > 1 {
+		return errors.New("a computer can only be in one mesh at a time, so versions of this VPN " +
+			"can't be compared between two computers")
+	}
 
 	var machines []*machine
 	defer func() {

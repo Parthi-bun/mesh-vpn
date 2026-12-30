@@ -1,7 +1,11 @@
 package main
 
 import (
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -79,5 +83,46 @@ func TestCleanUpInReverse(t *testing.T) {
 	}
 	if got, err := m.run(t.Context(), `cat "$1/order"`, m.files); err != nil || got != "second\nfirst\n" {
 		t.Errorf("cleaned up in the order %q (%v)", got, err)
+	}
+}
+
+// TestFailedMeshIsCleanedUp has the start of a mesh fail after its server is running.
+func TestFailedMeshIsCleanedUp(t *testing.T) {
+	programs := t.TempDir()
+	for name, script := range map[string]string{
+		"mesh-control": "echo mesh://address; exec sleep 60",
+		"meshctl":      "exit 1",
+	} {
+		if err := os.WriteFile(filepath.Join(programs, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &machine{enter: []string{"sh", "-c"}, files: t.TempDir()}
+	if _, err := (mesh{programs}).connect(t.Context(), m, m); err == nil {
+		t.Fatal("connect() reports no error")
+	}
+	process, err := m.run(t.Context(), `cat "$1/control.pid"`, m.files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.cleanUp(); err == nil {
+		t.Error("cleanUp() doesn't report that there was no node")
+	}
+	isRunning := func() bool {
+		_, err := m.run(t.Context(), `kill -0 "$1"`, strings.TrimSpace(process))
+		return err == nil
+	}
+	for deadline := time.Now().Add(5 * time.Second); isRunning(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the server is still running")
+		}
+	}
+}
+
+// TestVersionsBetweenComputers checks that this is refused before anything happens to the computers.
+func TestVersionsBetweenComputers(t *testing.T) {
+	err := run(t.Context(), []string{"-vpn", "old=a", "-vpn", "new=b", "root@192.0.2.1", "root@192.0.2.2"}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "one mesh at a time") {
+		t.Errorf("run() = %v", err)
 	}
 }

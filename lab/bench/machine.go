@@ -47,10 +47,10 @@ func newMachines(ctx context.Context, hosts []string) ([]*machine, error) {
 		m.files = strings.TrimSpace(files)
 		m.atEnd(`rm -r "$1"`, m.files)
 		// It waits for clients from all VPNs, and ends together with the shell that starts it.
+		m.stopAtEnd("iperf3.pid")
 		if _, err := m.run(ctx, `iperf3 --server --daemon --pidfile "$1"`, m.files+"/iperf3.pid"); err != nil {
 			return machines, err
 		}
-		m.atEnd(`kill "$(tr -d '\0' <"$1")"`, m.files+"/iperf3.pid")
 	}
 	return machines, nil
 }
@@ -61,13 +61,13 @@ func joinNamespaces(ctx context.Context, client, server *machine) error {
 	outside := &machine{enter: []string{"sh", "-c"}}
 	for i, m := range []*machine{client, server} {
 		name := "bench-" + rand.Text()[:8]
+		m.undo = append(m.undo, func() error {
+			_, err := outside.run(context.Background(), `if [ -e "/run/netns/$1" ]; then ip netns delete "$1"; fi`, name)
+			return err
+		})
 		if _, err := outside.run(ctx, `ip netns add "$1"`, name); err != nil {
 			return err
 		}
-		m.undo = append(m.undo, func() error {
-			_, err := outside.run(context.Background(), `ip netns delete "$1"`, name)
-			return err
-		})
 		m.enter = []string{"ip", "netns", "exec", name, "sh", "-c"}
 		m.address = fmt.Sprintf("192.0.2.%d", i+1)
 	}
@@ -134,12 +134,18 @@ func (m *machine) install(ctx context.Context, directory string, names ...string
 	return installed, nil
 }
 
-// atEnd has the machine run a script when it isn't needed any more. The last one comes first.
+// atEnd has the machine run a script when it isn't needed any more. The last one comes first. This has to
+// be called before whatever the script undoes, because that may fail, or be interrupted, halfway.
 func (m *machine) atEnd(script string, args ...string) {
 	m.undo = append(m.undo, func() error {
 		_, err := m.run(context.Background(), script, args...)
 		return err
 	})
+}
+
+// stopAtEnd does the same with a program that writes its process ID into a file.
+func (m *machine) stopAtEnd(file string) {
+	m.atEnd(`if [ -e "$1" ]; then kill "$(tr -d '\0' <"$1")"; fi`, m.files+"/"+file)
 }
 
 func (m *machine) cleanUp() error {

@@ -4,7 +4,7 @@
 #
 #   lab/bench.sh [OPTIONS]                            between two namespaces, as root on Linux
 #   lab/bench.sh [OPTIONS] root@CLIENT root@SERVER    between two other computers with Linux
-#   COMMITS="A B" lab/bench.sh ...                    compares versions of this VPN with each other
+#   COMMITS="A B" lab/bench.sh [OPTIONS]              compares versions of this VPN with each other
 #
 # The options are -rounds N, -time DURATION, and -profile, which also shows what the CPUs spend their
 # time on. The computers need iperf3, ethtool, nft and wg, and perf for the profile.

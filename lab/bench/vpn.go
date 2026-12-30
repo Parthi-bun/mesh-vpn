@@ -14,19 +14,22 @@ type vpn struct {
 	name string
 	// connect makes the connection, and returns the server's address inside it.
 	connect func(ctx context.Context, client, server *machine) (string, error)
+	isMesh  bool // Whether it is a version of this project's VPN.
 }
 
 // newVPN returns the VPN with a certain name. The directory contains the programs that it needs.
 func newVPN(name, programs string) vpn {
 	switch name {
 	case "none":
-		return vpn{name, func(_ context.Context, _, server *machine) (string, error) { return server.address, nil }}
+		return vpn{name: name, connect: func(_ context.Context, _, server *machine) (string, error) {
+			return server.address, nil
+		}}
 	case "kernel":
-		return vpn{name, wireGuard{device: "kernel", network: "10.1.0.", port: 51820}.connect}
+		return vpn{name: name, connect: wireGuard{device: "kernel", network: "10.1.0.", port: 51820}.connect}
 	case "wireguard-go":
-		return vpn{name, wireGuard{device: "go", network: "10.2.0.", port: 51821, programs: programs}.connect}
+		return vpn{name: name, connect: wireGuard{"go", "10.2.0.", 51821, programs}.connect}
 	}
-	return vpn{name, mesh{programs}.connect}
+	return vpn{name, mesh{programs}.connect, true}
 }
 
 // wireGuard is an implementation that is controlled with the wg command.
@@ -67,10 +70,11 @@ func (w wireGuard) start(ctx context.Context, m *machine, address string, key *e
 		}
 		create = quote(programs+"/wireguard-go") + ` "$1"`
 	}
+	// This also ends wireguard-go.
+	m.atEnd(`if ip link show "$1" >/dev/null 2>&1; then ip link delete "$1"; fi`, device)
 	if _, err := m.run(ctx, create, device); err != nil {
 		return err
 	}
-	m.atEnd(`ip link delete "$1"`, device) // This also ends wireguard-go.
 	config := fmt.Sprintf(`[Interface]
 PrivateKey = %s
 ListenPort = %d
@@ -123,7 +127,8 @@ func (v mesh) connect(ctx context.Context, client, server *machine) (string, err
 	if err != nil {
 		return "", err
 	}
-	server.atEnd(`"$1/meshctl" down -state "$2/node" >&2; kill "$(cat "$2/control.pid")"`, programs, server.files)
+	server.stopAtEnd("control.pid")
+	server.atEnd(`"$1/meshctl" down -state "$2/node" >&2`, programs, server.files)
 	output, err := server.run(ctx, startMesh, programs, server.files, server.address)
 	if err != nil {
 		return "", err
