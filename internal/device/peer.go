@@ -225,6 +225,10 @@ func (p *peer) receivedTransport(s *session, source netip.AddrPort, messages []i
 		return nil
 	}
 	defer p.mu.Unlock()
+	if s.age() >= rejectAfterTime {
+		p.log.Debug("dropped transport messages", "source", source, "reason", errSessionExpired)
+		return nil
+	}
 	messages = slices.DeleteFunc(messages, func(m incomingMessage) bool {
 		if s.window.Accept(m.counter) {
 			return false

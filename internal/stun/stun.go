@@ -66,6 +66,12 @@ type Response struct {
 	Mapped, Origin, Other netip.AddrPort
 }
 
+// IsMessage reports whether a datagram looks like a STUN message. This takes much less time than
+// trying to parse it, for programs that receive mostly something else.
+func IsMessage(datagram []byte) bool {
+	return len(datagram) >= headerSize && binary.BigEndian.Uint32(datagram[4:]) == magicCookie
+}
+
 func header(kind uint16, id TransactionID) []byte {
 	b := binary.BigEndian.AppendUint16(nil, kind)
 	b = binary.BigEndian.AppendUint16(b, 0) // Length excludes the header.
@@ -263,7 +269,7 @@ func unknown(kind uint16) error {
 }
 
 func parse(b []byte, want uint16, id *TransactionID, attribute func(uint16, []byte) error) error {
-	if len(b) < headerSize || binary.BigEndian.Uint16(b) != want || binary.BigEndian.Uint32(b[4:]) != magicCookie {
+	if !IsMessage(b) || binary.BigEndian.Uint16(b) != want {
 		return fmt.Errorf("%w: bad header", ErrMalformed)
 	}
 	n := int(binary.BigEndian.Uint16(b[2:]))

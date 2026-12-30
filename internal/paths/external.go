@@ -145,6 +145,9 @@ func (c *Conn) ask(ctx context.Context, server netip.AddrPort) netip.AddrPort {
 
 // receiveAnswer reports whether a datagram was from a STUN server.
 func (c *Conn) receiveAnswer(datagram []byte) bool {
+	if !stun.IsMessage(datagram) {
+		return false // Almost every datagram is for the tunnel.
+	}
 	response, err := stun.ParseResponse(datagram)
 	if err != nil {
 		return false

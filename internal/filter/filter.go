@@ -101,7 +101,7 @@ func (f *Filter) SetPeers(peers map[noise.PublicKey]Peer) {
 }
 
 // Outgoing reports whether to send a packet to a peer, and remembers the flow that it belongs to.
-func (f *Filter) Outgoing(key noise.PublicKey, data []byte) bool {
+func (f *Filter) Outgoing(key noise.PublicKey, data []byte, now time.Time) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	p := f.peers[key]
@@ -118,14 +118,14 @@ func (f *Filter) Outgoing(key noise.PublicKey, data []byte) bool {
 	ours := p.ours(packet.protocol)
 	switch {
 	case packet.showsStart():
-		if packet.starts() || ours.contains(flow) {
-			ours.use(flow)
+		if packet.starts() || ours.contains(flow, now) {
+			ours.use(flow, now)
 			return true
 		}
-	case p.theirs.contains(flow):
-		p.theirs.use(flow)
+	case p.theirs.contains(flow, now):
+		p.theirs.use(flow, now)
 	default:
-		ours.use(flow)
+		ours.use(flow, now)
 		return true
 	}
 	// This is an answer to the peer.
@@ -133,7 +133,7 @@ func (f *Filter) Outgoing(key noise.PublicKey, data []byte) bool {
 }
 
 // Incoming reports whether to accept a packet from a peer.
-func (f *Filter) Incoming(key noise.PublicKey, data []byte) bool {
+func (f *Filter) Incoming(key noise.PublicKey, data []byte, now time.Time) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	p := f.peers[key]
@@ -146,26 +146,26 @@ func (f *Filter) Incoming(key noise.PublicKey, data []byte) bool {
 		return false
 	}
 	if packet.laterFragment {
-		return p.fragmented.contains(packet.fragments())
+		return p.fragmented.contains(packet.fragments(), now)
 	}
-	if !f.accepts(p, packet) {
+	if !f.accepts(p, packet, now) {
 		return false
 	}
 	if packet.firstFragment {
-		p.fragmented.use(packet.fragments())
+		p.fragmented.use(packet.fragments(), now)
 	}
 	return true
 }
 
 // accepts makes the decision for a packet that isn't a later fragment of another.
-func (f *Filter) accepts(p *peer, packet packet) bool {
+func (f *Filter) accepts(p *peer, packet packet, now time.Time) bool {
 	if packet.isError() {
-		return f.concernsKnownFlow(p, packet)
+		return f.concernsKnownFlow(p, packet, now)
 	}
 	flow := packet.receivedFlow()
 	ours := p.ours(packet.protocol)
-	if packet.canAnswer() && ours.contains(flow) {
-		ours.use(flow)
+	if packet.canAnswer() && ours.contains(flow, now) {
+		ours.use(flow, now)
 		return true
 	}
 	if !p.may(packet.protocol, packet.destinationPort) {
@@ -178,10 +178,10 @@ func (f *Filter) accepts(p *peer, packet packet) bool {
 	case !packet.showsStart():
 		// Forgetting another flow that is still in use would turn our next answer in it
 		// into the start of a new one, which needs no permission.
-		if !p.theirs.contains(flow) && p.theirs.full() {
+		if !p.theirs.contains(flow, now) && p.theirs.full(now) {
 			return false
 		}
-		p.theirs.use(flow)
+		p.theirs.use(flow, now)
 	}
 	return true
 }
@@ -189,10 +189,10 @@ func (f *Filter) accepts(p *peer, packet packet) bool {
 // concernsKnownFlow reports whether an ICMP error is about a flow that this node has
 // started, or one that the peer may use. Such an error includes the start of the packet
 // that caused it.
-func (f *Filter) concernsKnownFlow(p *peer, packet packet) bool {
+func (f *Filter) concernsKnownFlow(p *peer, packet packet, now time.Time) bool {
 	cause, ok := parse(packet.cause())
 	if !ok || cause.source != f.address || cause.destination != p.Address {
 		return false
 	}
-	return p.ours(cause.protocol).contains(cause.sentFlow()) || p.may(cause.protocol, cause.sourcePort)
+	return p.ours(cause.protocol).contains(cause.sentFlow(), now) || p.may(cause.protocol, cause.sourcePort)
 }

@@ -3,6 +3,7 @@ package device
 import (
 	"fmt"
 	"net/netip"
+	"time"
 
 	"meshvpn/internal/packet"
 	"meshvpn/internal/wire"
@@ -54,8 +55,9 @@ func (b *outgoing) packet(m outgoingMessage) []byte {
 
 // route finds the peer for each packet, and has it decide on the rest.
 func (b *outgoing) route() {
+	now := time.Now()
 	for i, m := range b.messages {
-		b.messages[i].peer = b.device.recipient(b.packet(m))
+		b.messages[i].peer = b.device.recipient(b.packet(m), now)
 	}
 	samePeer := func(run []outgoingMessage, next outgoingMessage) bool { return next.peer == run[0].peer }
 	for messages := range runs(b.messages, samePeer) {
@@ -66,7 +68,7 @@ func (b *outgoing) route() {
 }
 
 // recipient returns the peer that may receive a packet, or nil if there is none.
-func (d *Device) recipient(data []byte) *peer {
+func (d *Device) recipient(data []byte, now time.Time) *peer {
 	header, err := packet.Parse(data)
 	if err != nil {
 		d.log.Debug("dropped outgoing packet", "reason", err)
@@ -77,7 +79,7 @@ func (d *Device) recipient(data []byte) *peer {
 		d.log.Debug("dropped outgoing packet", "reason", "no peer has this address", "destination", header.Destination)
 		return nil
 	}
-	if d.filter != nil && !d.filter.Outgoing(p.publicKey, data) {
+	if d.filter != nil && !d.filter.Outgoing(p.publicKey, data, now) {
 		p.log.Debug("dropped outgoing packet", "reason", "refused by filter", "destination", header.Destination)
 		return nil
 	}

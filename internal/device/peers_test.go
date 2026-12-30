@@ -311,14 +311,14 @@ type wordFilter struct {
 	log []string
 }
 
-func (f *wordFilter) Outgoing(peer noise.PublicKey, packet []byte) bool {
+func (f *wordFilter) Outgoing(peer noise.PublicKey, packet []byte, _ time.Time) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log = append(f.log, fmt.Sprintf("%s to %s", packet[20:], peer))
 	return !strings.Contains(string(packet), "secret")
 }
 
-func (f *wordFilter) Incoming(_ noise.PublicKey, packet []byte) bool {
+func (f *wordFilter) Incoming(_ noise.PublicKey, packet []byte, _ time.Time) bool {
 	return !strings.Contains(string(packet), "bad")
 }
 

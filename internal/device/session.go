@@ -135,10 +135,10 @@ func (s *session) seal(message []byte, counter uint64, n *nonce) {
 	s.send.Seal(content[:0], n.of(counter), content, nil)
 }
 
-// open decrypts a transport message in place. The result may end in padding, and the message may be a
-// replay.
+// open decrypts a transport message in place. The result may end in padding. The message may be a
+// replay, or the session too old.
 func (s *session) open(message wire.Transport, n *nonce) ([]byte, error) {
-	if s.age() >= rejectAfterTime || message.Counter >= rejectAfterMessages {
+	if message.Counter >= rejectAfterMessages {
 		return nil, errSessionExpired
 	}
 	content, err := s.receive.Open(message.Ciphertext[:0], n.of(message.Counter), message.Ciphertext, nil)

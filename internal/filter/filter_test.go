@@ -81,18 +81,18 @@ func (t tester) permit(permissions ...policy.Permission) {
 	t.filter.SetPeers(map[noise.PublicKey]Peer{peerKey: {Address: them, Permissions: permissions}})
 }
 
-func (t tester) send(packet []byte) { t.filter.Outgoing(peerKey, packet) }
+func (t tester) send(packet []byte) { t.filter.Outgoing(peerKey, packet, time.Now()) }
 
 func (t tester) expectSent(want bool, what string, packet []byte) {
 	t.Helper()
-	if got := t.filter.Outgoing(peerKey, packet); got != want {
+	if got := t.filter.Outgoing(peerKey, packet, time.Now()); got != want {
 		t.Errorf("%s: sent %t, want %t", what, got, want)
 	}
 }
 
 func (t tester) expect(want bool, what string, packet []byte) {
 	t.Helper()
-	if got := t.filter.Incoming(peerKey, packet); got != want {
+	if got := t.filter.Incoming(peerKey, packet, time.Now()); got != want {
 		t.Errorf("%s: accepted %t, want %t", what, got, want)
 	}
 }
@@ -113,7 +113,7 @@ func TestDeniedByDefault(t *testing.T) {
 		t.expect(false, "ping reply", icmp(them, me, icmpEchoReply, 1, nil))
 		t.expect(false, "another protocol", ip(them, me, 47, make([]byte, 20)))
 		t.expect(false, "nonsense", []byte{1, 2, 3})
-		if t.filter.Incoming(noise.PublicKey{2}, udp(them, me, 1000, 53)) {
+		if t.filter.Incoming(noise.PublicKey{2}, udp(them, me, 1000, 53), time.Now()) {
 			t.Error("accepted a packet from an unknown peer")
 		}
 	})
@@ -192,7 +192,7 @@ func TestSendingAfterWithdrawal(t *testing.T) {
 		t.expectSent(true, "ping", icmp(me, them, icmpEchoRequest, 2, nil))
 		t.expectSent(true, "error", icmp(me, them, icmpUnreachable, 0, udp(them, me, 1000, 53)))
 		t.expectSent(true, "forwarded packet", tcp(netip.MustParseAddr("192.168.1.50"), them, 22, 1000, ack))
-		if t.filter.Outgoing(noise.PublicKey{2}, udp(me, them, 4000, 53)) {
+		if t.filter.Outgoing(noise.PublicKey{2}, udp(me, them, 4000, 53), time.Now()) {
 			t.Error("sent a packet to an unknown peer")
 		}
 	}, ssh, dns, ping)
@@ -280,7 +280,7 @@ func TestFlood(t *testing.T) {
 	run(t, func(t tester) {
 		t.expect(true, "first flow", udp(them, me, 1, 53))
 		for port := range uint16(maxFlows + 10) {
-			t.filter.Incoming(peerKey, udp(them, me, 1000+port, 53))
+			t.filter.Incoming(peerKey, udp(them, me, 1000+port, 53), time.Now())
 		}
 		t.expect(true, "flow that is in use", udp(them, me, 1, 53))
 		t.expect(false, "one flow too many", udp(them, me, 1000+maxFlows, 53))
@@ -403,9 +403,9 @@ func FuzzIncoming(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		filter := New(me)
 		filter.SetPeers(map[noise.PublicKey]Peer{peerKey: {Address: them}})
-		if filter.Incoming(peerKey, data) {
+		if filter.Incoming(peerKey, data, time.Now()) {
 			t.Errorf("accepted % x", data)
 		}
-		filter.Outgoing(peerKey, data)
+		filter.Outgoing(peerKey, data, time.Now())
 	})
 }

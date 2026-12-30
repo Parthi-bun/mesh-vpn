@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"time"
 
 	"meshvpn/internal/packet"
 	"meshvpn/internal/pq"
@@ -72,13 +73,14 @@ func (b *incoming) process() {
 			b.device.queueHandshake(handshakeMessage{kind: kind, datagram: bytes.Clone(datagram), source: b.source})
 		}
 	}
+	now := time.Now()
 	sameSession := func(run []incomingMessage, next incomingMessage) bool { return next.session == run[0].session }
 	for messages := range runs(b.messages, sameSession) {
 		s := messages[0].session
 		for _, m := range s.peer.receivedTransport(s, b.source, messages) {
 			if s.control {
 				b.device.queueControl(m, b.source)
-			} else if packet := b.device.unwrap(m.content, s.peer); packet != nil {
+			} else if packet := b.device.unwrap(m.content, s.peer, now); packet != nil {
 				b.packets = append(b.packets, packet)
 			}
 		}
@@ -114,7 +116,7 @@ func (d *Device) queueControl(m incomingMessage, source netip.AddrPort) {
 
 // unwrap returns the packet that a message from a peer contains, without padding, or nil if there is
 // none that the operating system may receive.
-func (d *Device) unwrap(content []byte, p *peer) []byte {
+func (d *Device) unwrap(content []byte, p *peer, now time.Time) []byte {
 	if len(content) == 0 {
 		return nil // This is a keepalive.
 	}
@@ -129,7 +131,7 @@ func (d *Device) unwrap(content []byte, p *peer) []byte {
 		return nil
 	}
 	packet := content[:header.Length]
-	if d.filter != nil && !d.filter.Incoming(p.publicKey, packet) {
+	if d.filter != nil && !d.filter.Incoming(p.publicKey, packet, now) {
 		p.log.Debug("dropped incoming packet", "reason", "refused by filter", "address", header.Source)
 		return nil
 	}

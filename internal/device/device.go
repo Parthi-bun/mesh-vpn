@@ -72,14 +72,15 @@ type Conn interface {
 }
 
 // Filter decides which packets may pass between the operating system and the peers. Its
-// methods are called from different goroutines, and must not keep the packet.
+// methods are called from different goroutines, and must not keep the packet. They are told
+// the time, because asking for it takes longer than most decisions.
 type Filter interface {
 	// Outgoing reports whether to send a packet to a peer. It sees all of them, so that
 	// answers can be let in.
-	Outgoing(peer noise.PublicKey, packet []byte) bool
+	Outgoing(peer noise.PublicKey, packet []byte, now time.Time) bool
 	// Incoming reports whether to accept a packet from a peer. The packet is valid,
 	// and its source address belongs to the peer.
-	Incoming(peer noise.PublicKey, packet []byte) bool
+	Incoming(peer noise.PublicKey, packet []byte, now time.Time) bool
 }
 
 // Config describes a node and the peers it talks to.

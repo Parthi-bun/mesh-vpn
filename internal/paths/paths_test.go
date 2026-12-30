@@ -1,6 +1,7 @@
 package paths
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"meshvpn/internal/device"
 	"meshvpn/internal/noise"
 	"meshvpn/internal/probe"
 	"meshvpn/internal/ratelimit"
@@ -832,6 +834,26 @@ func TestMixedSeries(t *testing.T) {
 			t.Errorf("%d answers to the ping, want 1", answers)
 		}
 	})
+}
+
+// busySocket always has a series for the tunnel.
+type busySocket struct{ device.Conn }
+
+func (busySocket) Receive(buffer []byte) (n, size int, source netip.AddrPort, err error) {
+	return len(buffer), 1000, netip.MustParseAddrPort("192.0.2.1:1000"), nil
+}
+
+// TestTunnelNeedsNoAllocations keeps the garbage collector out of the way of the tunnel.
+func TestTunnelNeedsNoAllocations(t *testing.T) {
+	c := Conn{config: Config{Socket: busySocket{}}}
+	buffer := bytes.Repeat([]byte{4}, 40_000)
+	if allocations := testing.AllocsPerRun(100, func() {
+		if _, _, _, err := c.Receive(buffer); err != nil {
+			t.Fatal(err)
+		}
+	}); allocations > 0 {
+		t.Errorf("%.0f allocations for a series", allocations)
+	}
 }
 
 // TestHeldDatagram gets rid of a datagram that is waiting for a path as soon as a newer one has

@@ -36,32 +36,32 @@ func newFlows(timeout time.Duration) *flows {
 
 // use records that a flow is in use. If there are too many, it takes the place of the one
 // that has been idle the longest.
-func (f *flows) use(flow flow) {
+func (f *flows) use(flow flow, now time.Time) {
 	if element, ok := f.entries[flow]; ok {
-		element.Value.(*record).lastUsed = time.Now()
+		element.Value.(*record).lastUsed = now
 		f.recent.MoveToFront(element)
 		return
 	}
-	if f.full() {
+	if f.full(now) {
 		f.forgetOldest()
 	}
-	f.entries[flow] = f.recent.PushFront(&record{flow, time.Now()})
+	f.entries[flow] = f.recent.PushFront(&record{flow, now})
 }
 
-func (f *flows) contains(flow flow) bool {
-	f.expire()
+func (f *flows) contains(flow flow, now time.Time) bool {
+	f.expire(now)
 	_, ok := f.entries[flow]
 	return ok
 }
 
 // full reports whether another flow would take the place of one that is still in use.
-func (f *flows) full() bool {
-	f.expire()
+func (f *flows) full(now time.Time) bool {
+	f.expire(now)
 	return len(f.entries) == maxFlows
 }
 
-func (f *flows) expire() {
-	for f.recent.Len() > 0 && time.Since(f.recent.Back().Value.(*record).lastUsed) > f.timeout {
+func (f *flows) expire(now time.Time) {
+	for f.recent.Len() > 0 && now.Sub(f.recent.Back().Value.(*record).lastUsed) > f.timeout {
 		f.forgetOldest()
 	}
 }

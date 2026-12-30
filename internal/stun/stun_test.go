@@ -191,6 +191,11 @@ func FuzzParse(f *testing.F) {
 		f.Add(b)
 	}
 	f.Fuzz(func(t *testing.T, b []byte) {
+		_, requestErr := ParseRequest(b)
+		_, responseErr := ParseResponse(b)
+		if !IsMessage(b) && (requestErr == nil || responseErr == nil) {
+			t.Error("a valid message doesn't look like one")
+		}
 		if m, err := ParseRequest(b); err == nil {
 			if got, err := ParseRequest(m.Marshal()); err != nil || *got != *m {
 				t.Errorf("round trip of %+v gave %+v, %v", m, got, err)
