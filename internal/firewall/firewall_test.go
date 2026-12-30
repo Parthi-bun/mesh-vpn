@@ -124,3 +124,19 @@ func signalCleaner(t *testing.T, delay time.Duration) error {
 	}
 	return nil
 }
+
+// TestAcquireFollowsNoLink has a service with fewer rights than root put a link in the place of the lock.
+func TestAcquireFollowsNoLink(t *testing.T) {
+	dir := t.TempDir()
+	target, link := filepath.Join(dir, "target"), filepath.Join(dir, "lock")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if lock, err := acquire(link); err == nil {
+		lock.Close()
+		t.Error("acquire() followed a link")
+	}
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("acquire() created a file somewhere else (%v)", err)
+	}
+}

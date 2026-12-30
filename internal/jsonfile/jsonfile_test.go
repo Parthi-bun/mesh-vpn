@@ -53,3 +53,32 @@ func TestFailedWrite(t *testing.T) {
 		t.Errorf("left behind: %v, %v", entries, err)
 	}
 }
+
+func TestLock(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock")
+	unlock, err := Lock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Lock(path); err == nil {
+		t.Error("two can have the lock at the same time")
+	}
+	unlock()
+	if unlock, err = Lock(path); err != nil {
+		t.Errorf("the lock isn't free again: %v", err)
+	} else {
+		unlock()
+	}
+
+	target, link := filepath.Join(dir, "target"), filepath.Join(dir, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Lock(link); err == nil {
+		t.Error("Lock() followed a link")
+	}
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Lock() created a file somewhere else (%v)", err)
+	}
+}

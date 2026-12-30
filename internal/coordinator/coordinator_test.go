@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -569,6 +570,29 @@ func TestRestart(t *testing.T) {
 	}
 	updates, _ = s.watch(laptop)
 	s.expect(updates, "laptop* v1")
+}
+
+// TestFilesArePrivate looks at everything that the server writes, while it runs. SQLite creates some files
+// of its own.
+func TestFilesArePrivate(t *testing.T) {
+	s := start(t)
+	s.mustJoin("laptop", "10.90.0.2/16")
+	files, err := os.ReadDir(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		info, err := file.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Errorf("%s has the permissions %v, want 0600", file.Name(), mode)
+		}
+	}
+	if len(files) < 3 {
+		t.Errorf("only %d files are there, so this isn't what the server writes", len(files))
+	}
 }
 
 // connectToRelay connects a node to the relay. It returns a function that sends a datagram,

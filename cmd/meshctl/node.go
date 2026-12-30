@@ -109,8 +109,10 @@ func startDaemon(ctx context.Context, dir string, options ...string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	// The directory may belong to a service with fewer rights than root. It must not be able to have root
+	// empty some other file by putting a link here.
 	logPath := filepath.Join(dir, "meshd.log")
-	log, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	log, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}

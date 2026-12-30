@@ -144,7 +144,7 @@ func bringUp(tunnel *tun.Device, mtu int, address netip.Prefix, log *slog.Logger
 
 // runAlone runs a tunnel without a mesh.
 func runAlone(ctx context.Context, name, path, statusDir, metricsAddress string, mtu int, log *slog.Logger) error {
-	settings, err := readConfig(path)
+	settings, err := readConfig(path, log)
 	if err != nil {
 		return err
 	}
@@ -183,12 +183,15 @@ func runAlone(ctx context.Context, name, path, statusDir, metricsAddress string,
 	return d.Run(ctx)
 }
 
-func readConfig(path string) (*config.Config, error) {
+func readConfig(path string, log *slog.Logger) (*config.Config, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
+	if info, err := file.Stat(); err == nil && info.Mode().Perm()&0o007 != 0 {
+		log.Warn("everybody on this computer has access to the private key", "file", path, "permissions", info.Mode().Perm())
+	}
 	settings, err := config.Parse(file)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)

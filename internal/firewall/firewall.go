@@ -101,9 +101,10 @@ func shell(ctx context.Context, script string, args []string) *exec.Cmd {
 }
 
 // acquire returns a lock that nobody else can get until every process has closed it. The empty
-// file stays, because a new one with the same name would have a lock of its own.
+// file stays, because a new one with the same name would have a lock of its own. If root uses the
+// directory of a service, a link in there must not lead to a file anywhere else.
 func acquire(path string) (*os.File, error) {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}
