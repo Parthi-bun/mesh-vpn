@@ -23,7 +23,7 @@ const (
 	sendBufferSize = 2 << 20
 	// receiveBufferSize is for datagrams that arrive while the tunnel is busy. A single series can
 	// take up a third of the usual buffer.
-	receiveBufferSize = 2 << 20
+	receiveBufferSize = 256 << 10
 )
 
 // offload is the part of a socket that has Linux do the work for several datagrams at once.
