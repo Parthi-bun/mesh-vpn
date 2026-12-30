@@ -54,8 +54,9 @@ const (
 
 // TUN is the side of the tunnel that faces the operating system.
 type TUN interface {
-	// Read waits for IP packets. For each one, it calls add with the packet's size, and copies the
-	// packet to where add says. That place is only valid until the next call of add.
+	// Read waits until there is an IP packet. It may also return others that are there already. For
+	// each one, it calls add with the packet's size, and copies the packet to where add says. That
+	// place is only valid until the next call of add.
 	Read(add func(size int) []byte) error
 	// Write delivers IP packets, and may overwrite them. If there is an error, the others are
 	// delivered nevertheless. Several goroutines may call it at once.

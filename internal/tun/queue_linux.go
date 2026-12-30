@@ -26,6 +26,13 @@ const (
 	prefixSize = 10
 )
 
+const (
+	// maxAtOnce is how many packets a call of read returns at most. One system call can send this many.
+	maxAtOnce = 64
+	// enoughAtOnce is how many bytes are worth a call of their own.
+	enoughAtOnce = 32 << 10
+)
+
 var errUnknownWork = errors.New("packet needs work that the device hasn't offered to do")
 
 // queue is where Linux and this process exchange packets.
@@ -49,16 +56,33 @@ func newQueue(file *os.File) (*queue, error) {
 func (q *queue) close() error { return q.file.Close() }
 
 func (q *queue) read(add func(size int) []byte) error {
-	for {
-		n, err := q.file.Read(q.readBuffer[:])
-		if err != nil {
-			return err
-		}
-		if unpack(q.readBuffer[:n], add) == nil {
-			return nil
-		}
-		// This never happens. If it did, a lost packet would be better than the end of the tunnel.
+	var failure error
+	if err := q.raw.Read(func(fd uintptr) (done bool) {
+		done, failure = q.readWaiting(int(fd), add)
+		return done // Otherwise, this function is called again as soon as there is a packet.
+	}); err != nil {
+		return os.ErrClosed // This is the only possible reason, but the error itself isn't of that kind.
 	}
+	return failure
+}
+
+// readWaiting takes the packets that are already there, up to a limit. It reports whether there were any.
+func (q *queue) readWaiting(fd int, add func(size int) []byte) (found bool, err error) {
+	for packets, bytes := 0, 0; packets < maxAtOnce && bytes < enoughAtOnce; {
+		n, err := unix.Read(fd, q.readBuffer[:])
+		if errors.Is(err, unix.EAGAIN) {
+			return packets > 0, nil
+		}
+		if err != nil {
+			return true, err
+		}
+		if unpack(q.readBuffer[:n], add) != nil {
+			continue // This never happens. If it did, a lost packet would be better than the end of the tunnel.
+		}
+		packets++
+		bytes += n
+	}
+	return true, nil
 }
 
 // unpack does the work that is left to do for a packet from Linux.

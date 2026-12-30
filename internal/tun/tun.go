@@ -19,8 +19,9 @@ type Device struct {
 // Name is what the operating system calls the device.
 func (d *Device) Name() string { return d.name }
 
-// Read waits for packets. For each one, it calls add with the packet's size, and copies the packet to
-// where add says. Only one goroutine at a time may call this.
+// Read waits until there is a packet. It may also return others that are there already. For each one,
+// it calls add with the packet's size, and copies the packet to where add says. Only one goroutine at
+// a time may call this.
 func (d *Device) Read(add func(size int) []byte) error { return d.queue.read(add) }
 
 // Write writes packets in their order, and may change them. If there is an error, the others are

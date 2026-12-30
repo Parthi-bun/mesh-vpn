@@ -126,6 +126,27 @@ func receive(t *testing.T, from *os.File) []byte {
 	return b[:n]
 }
 
+// TestWaitingPackets has more packets wait than one call returns.
+func TestWaitingPackets(t *testing.T) {
+	device, kernel := newPair(t)
+	small, large := newPacket([]byte("data")), newPacket(make([]byte, enoughAtOnce))
+	write := func(packet []byte) {
+		if _, err := kernel.Write(append(make([]byte, prefixSize), packet...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 3 {
+		write(small)
+	}
+	write(large)
+	write(small)
+	for _, want := range [][][]byte{{small, small, small, large}, {small}} {
+		if got := readAll(t, device); !slices.EqualFunc(got, want, bytes.Equal) {
+			t.Errorf("a call returned %d packets, want %d", len(got), len(want))
+		}
+	}
+}
+
 // TestUnknownWork has the kernel ask for something that the device hasn't offered. The next packet has
 // to arrive nevertheless.
 func TestUnknownWork(t *testing.T) {
