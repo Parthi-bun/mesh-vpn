@@ -9,7 +9,7 @@ trap 'rm -rf "$tmp"' EXIT
 # Fetch exactly the model we checked, without running the upstream Makefile.
 revision=a61c234daa9f948062e8a1b473c6a1be05f538d0
 if [[ $# -eq 0 ]]; then
-	curl -fsSL --retry 3 --max-time 90 \
+	curl -fsSL --retry 7 --retry-all-errors --max-time 90 \
 		"https://git.zx2c4.com/wireguard-tamarin/plain/wireguard.m4?id=$revision" \
 		-o "$tmp/wireguard.m4"
 else

@@ -6,9 +6,9 @@ trap 'rm -rf "$tmp"' EXIT
 
 (
 	cd "$tmp"
-	curl -fsSL --retry 3 --max-time 180 -o tamarin.tar.gz \
+	curl -fsSL --retry 7 --retry-all-errors --max-time 180 -o tamarin.tar.gz \
 		https://github.com/tamarin-prover/tamarin-prover/releases/download/1.12.0/tamarin-prover-1.12.0-linux64-ubuntu.tar.gz
-	curl -fsSL --retry 3 --max-time 180 -o maude.zip \
+	curl -fsSL --retry 7 --retry-all-errors --max-time 180 -o maude.zip \
 		https://github.com/maude-lang/Maude/releases/download/Maude3.5.1/Maude-3.5.1-linux-x86_64.zip
 	sha256sum -c - <<'SHA256'
 201be06f469e47cff554df6ca93db8366fc2c69d70c61fcbd1370a1074b469c6  tamarin.tar.gz
