@@ -159,6 +159,17 @@ func (n *internet) joinAs(key noise.PrivateKey, kind access) *host {
 	return h
 }
 
+// addAddress gives a host another public address, by which it can be reached as well.
+func (n *internet) addAddress(h *host, ip netip.Addr) {
+	addresses, err := h.config.LocalAddresses()
+	if err != nil {
+		n.Fatal(err)
+	}
+	addresses = append(slices.Clone(addresses), ip)
+	h.config.LocalAddresses = func() ([]netip.Addr, error) { return addresses, nil }
+	n.hosts = append(n.hosts, &host{net: n, access: public, public: ip, private: ip, inbox: h.inbox})
+}
+
 // start connects the hosts, and gives them time to find out their external addresses.
 func (n *internet) start(hosts ...*host) {
 	n.Helper()

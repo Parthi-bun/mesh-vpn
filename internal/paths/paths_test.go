@@ -663,10 +663,7 @@ func TestSimilarPaths(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := newInternet(t)
 		a, b := n.join(public), n.join(public)
-		second := netip.MustParseAddr("198.51.100.200")
-		b.config.LocalAddresses = func() ([]netip.Addr, error) { return []netip.Addr{b.public, second}, nil }
-		alias := &host{net: n, access: public, public: second, private: second, inbox: b.inbox}
-		n.hosts = append(n.hosts, alias)
+		n.addAddress(b, netip.MustParseAddr("198.51.100.200"))
 		step := 0
 		n.delay = func(from, to netip.AddrPort) time.Duration {
 			step++
@@ -687,6 +684,85 @@ func TestSimilarPaths(t *testing.T) {
 		}
 		if changes > 0 {
 			t.Errorf("the path has changed %d times in 10 minutes", changes)
+		}
+	})
+}
+
+// TestBusyLink has two paths over the same link, such as the Wi-Fi at home. Every 20 seconds, somebody
+// transfers a file, and all packets have to wait in a queue. That isn't a reason to take the other path, since
+// it's the slower one: it makes a detour by way of the router.
+func TestBusyLink(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(public), n.join(public)
+		detour := netip.MustParseAddr("198.51.100.200")
+		n.addAddress(b, detour)
+		start := time.Now()
+		n.delay = func(_, to netip.AddrPort) time.Duration {
+			delay := 2 * time.Millisecond
+			if to.Addr() == detour {
+				delay += time.Millisecond
+			}
+			if time.Since(start)%(20*time.Second) > 13*time.Second {
+				delay += 40 * time.Millisecond
+			}
+			return delay
+		}
+		n.start(a, b)
+		talk(a, b, 10*time.Second)
+		if paths := a.pathCount(b); paths != 2 {
+			t.Fatalf("there are %d paths, want 2", paths)
+		}
+		current, changes, detours := a.Route(b.key).Direct, 0, 0
+		for range 600 {
+			talk(a, b, time.Second)
+			if now := a.Route(b.key).Direct; now != current {
+				current = now
+				changes++
+			}
+			if current.Addr() == detour {
+				detours++
+			}
+		}
+		if changes > 0 || detours > 0 {
+			t.Errorf("in 10 minutes, the path has changed %d times, and packets took the detour for %d seconds", changes, detours)
+		}
+	})
+}
+
+// TestSlowPath has the current path become much slower than two others. One of them has to replace it. The
+// third then becomes the fastest, but not by enough for another change.
+func TestSlowPath(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(public), n.join(public)
+		second, third := netip.MustParseAddr("198.51.100.200"), netip.MustParseAddr("198.51.100.201")
+		n.addAddress(b, second)
+		n.addAddress(b, third)
+		start := time.Now()
+		n.delay = func(_, to netip.AddrPort) time.Duration {
+			switch passed := time.Since(start); {
+			case to.Addr() == second:
+				return 4 * time.Millisecond
+			case to.Addr() == third && passed < 12*time.Second:
+				return 4100 * time.Microsecond
+			case to.Addr() == third:
+				return 3500 * time.Microsecond
+			case to.Addr() == b.public && passed > 10*time.Second:
+				return 50 * time.Millisecond
+			}
+			return 2 * time.Millisecond
+		}
+		n.start(a, b)
+		talk(a, b, 9*time.Second)
+		if current := a.Route(b.key).Direct.Addr(); current != b.public {
+			t.Errorf("at first, the path leads to %s, want %s", current, b.public)
+		}
+		for range 30 {
+			talk(a, b, time.Second)
+			if current := a.Route(b.key).Direct.Addr(); current != second && time.Since(start) > 12*time.Second {
+				t.Fatalf("after %s, the path leads to %s, want %s", time.Since(start), current, second)
+			}
 		}
 	})
 }
@@ -974,6 +1050,7 @@ func TestChoose(t *testing.T) {
 	silent, silent2 := newPath(7, 20*ms, true), newPath(8, 19*ms, true)
 	silent.question(now)
 	silent2.question(now)
+	old := newPath(9, 5*ms, true) // From a time when all paths were faster.
 	for name, tc := range map[string]struct {
 		current *path
 		paths   []*path
@@ -990,11 +1067,15 @@ func TestChoose(t *testing.T) {
 		"the current one is in doubt":              {silent, []*path{silent, slow, silent2}, slow},
 		"all are in doubt":                         {silent, []*path{silent, silent2, candidate}, silent},
 		"a faster one is in doubt":                 {slow, []*path{slow, silent}, slow},
+		"one that hasn't been compared":            {slow, []*path{slow, old}, slow},
 	} {
 		t.Run(name, func(t *testing.T) {
 			paths := make(map[netip.AddrPort]*path)
 			for _, p := range tc.paths {
 				paths[p.address] = p
+				if tc.current != nil && p != old {
+					p.lead = tc.current.latency - p.latency
+				}
 			}
 			if got := choose(tc.current, paths, now); got != tc.want {
 				t.Errorf("choose() = %+v, want %+v", got, tc.want)

@@ -10,8 +10,8 @@ import (
 // goes up and down a little. Without these margins, two similar paths would take turns, and
 // each change may put packets out of order.
 const (
-	minGain         = 2 * time.Millisecond
-	minGainFraction = 4 // A quarter of the latency.
+	minLead         = 2 * time.Millisecond
+	minLeadFraction = 4 // A quarter of the latency.
 )
 
 // choose decides which path to take from now on. It returns nil if none works, which means the
@@ -32,7 +32,7 @@ func choose(current *path, paths map[netip.AddrPort]*path, now time.Time) *path 
 	if current.inDoubt(now) && !best.inDoubt(now) {
 		return best
 	}
-	if gain := current.latency - best.latency; gain < max(minGain, current.latency/minGainFraction) {
+	if best.lead < max(minLead, current.latency/minLeadFraction) {
 		return current
 	}
 	return best

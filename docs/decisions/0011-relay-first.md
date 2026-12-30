@@ -25,6 +25,7 @@ This happens in a layer of its own, `internal/paths`, below the WireGuard code. 
 |---|---|
 | A path counts only after the peer has answered a ping that was sent there | A list may be out of date or wrong, and a peer must not be able to direct traffic at others |
 | A new path has to be faster by a quarter, and by at least 2 ms | Otherwise two similar paths would take turns, and packets would arrive out of order |
+| Paths are only compared by pings that were sent at the same moment | On a busy link, packets wait. A path that was pinged just before that seems to be faster, until it is used |
 | After 2.5 seconds of silence, packets take both ways | Losing a few pings is normal, and WireGuard ignores the copy |
 | After 5 seconds, the path is given up | The search starts over, because the cause may be a new address |
 | Without a direct path, the search is repeated after 5 seconds, then less and less often, up to once per minute | Some pairs can never connect directly |

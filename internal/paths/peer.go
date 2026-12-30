@@ -52,8 +52,8 @@ const (
 	maxPaths        = 2 * probe.MaxAddresses
 	minMoveInterval = time.Second
 
-	// latencyWeight is how much of the old latency remains with every new measurement.
-	latencyWeight = 0.75
+	// earlierWeight is how much earlier measurements of the latency count, compared to the latest one.
+	earlierWeight = 0.75
 )
 
 // path is an address of a peer, together with what is known about it.
@@ -62,6 +62,12 @@ type path struct {
 	// proven means that the peer has answered from here. Until then, it is a candidate.
 	proven  bool
 	latency time.Duration
+	// lead is how much faster than the current path this one is. Like the latency, it is an average in which
+	// the latest pings count most.
+	lead time.Duration
+	// sent is when the last ping with an answer was sent, and took is how long that answer took.
+	sent time.Time
+	took time.Duration
 	// lastAnswer is when the last answer arrived or, before the first, when the address was
 	// found.
 	lastAnswer time.Time
@@ -75,6 +81,9 @@ func (p *path) silent(now time.Time) time.Duration { return now.Sub(p.lastAnswer
 
 // inDoubt reports whether a path that used to work may have stopped working.
 func (p *path) inDoubt(now time.Time) bool { return p.silent(now) >= doubtAfter }
+
+// works reports whether a path can be relied on.
+func (p *path) works(now time.Time) bool { return p.proven && !p.inDoubt(now) }
 
 // question puts a path in doubt. Only the answers to later pings count. The path doesn't get any more
 // time by that, or addresses from earlier networks would pile up while a peer moves around.
@@ -395,9 +404,15 @@ func (p *peer) step() {
 		p.lookForPeer(now)
 	}
 
+	// If it is time to ping a path that works, all others that work are pinged as well, so that compare can
+	// use the answers.
+	round := false
+	for _, path := range p.paths {
+		round = round || path.works(now) && !now.Before(path.nextPing)
+	}
 	next := now.Add(pingInterval)
 	for _, path := range p.paths {
-		if path.hurry || !now.Before(path.nextPing) {
+		if path.hurry || !now.Before(path.nextPing) || round && path.works(now) {
 			p.ping(path, now)
 		}
 		if path.nextPing.Before(next) {
@@ -439,6 +454,9 @@ func (p *peer) use(next *path, now time.Time) {
 		return
 	}
 	p.last = next.address
+	for _, path := range p.paths {
+		path.lead = 0 // It was about the previous path.
+	}
 	if previous == nil {
 		p.search = now.Sub(p.since)
 		p.log.Info("direct path found", "address", next.address, "latency", next.latency, "after", p.search)
@@ -490,7 +508,7 @@ func (p *peer) ping(path *path, now time.Time) {
 	path.pings[id] = now
 	path.hurry, path.hurried = false, path.hurry
 	path.nextPing = now.Add(punchInterval)
-	if path.proven && !path.inDoubt(now) {
+	if path.works(now) {
 		path.nextPing = now.Add(pingInterval)
 	}
 	p.conn.sendDirect(path.address, p.probes.Seal(probe.Ping{ID: id, Network: p.conn.currentNetwork()}))
@@ -504,13 +522,32 @@ func (p *peer) answered(id probe.ID, now time.Time) {
 		if !ok {
 			continue
 		}
-		latency := now.Sub(sent)
+		path.sent, path.took = sent, now.Sub(sent)
 		if path.proven {
-			latency = time.Duration(latencyWeight*float64(path.latency) + (1-latencyWeight)*float64(latency))
+			path.latency = average(path.latency, path.took)
+		} else {
+			path.proven, path.latency = true, path.took
 		}
-		path.proven, path.latency = true, latency
 		path.lastAnswer, path.nextPing = now, now.Add(pingInterval)
 		clear(path.pings) // Later answers would say nothing new.
+		p.compare(path)
 		return
 	}
+}
+
+// compare finds out how much faster than the current path the others are, after one of them has been answered.
+//
+// Only pings that were sent at the same moment count. When a link is busy, packets have to wait on every path
+// that uses it. So a path that was last pinged before that would seem to be faster, but only until it is used.
+func (p *peer) compare(answered *path) {
+	for _, path := range p.paths {
+		if p.current != nil && (answered == path || answered == p.current) && path.sent.Equal(p.current.sent) {
+			path.lead = average(path.lead, p.current.took-path.took)
+		}
+	}
+}
+
+// average adds a new measurement to the average of the earlier ones.
+func average(earlier, latest time.Duration) time.Duration {
+	return time.Duration(earlierWeight*float64(earlier) + (1-earlierWeight)*float64(latest))
 }
