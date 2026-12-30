@@ -14,7 +14,12 @@ import (
 
 // incoming is a series of datagrams on their way from the network to the operating system.
 type incoming struct {
-	device   *Device
+	device *Device
+	source netip.AddrPort
+	series []byte
+	size   int // Of the datagrams in the series.
+
+	buffer   []byte
 	messages []incomingMessage
 	packets  [][]byte // What the operating system will receive.
 	nonce    nonce
@@ -30,51 +35,49 @@ type incomingMessage struct {
 	content []byte
 }
 
-// carryIncoming passes the packets that arrive from the network to the operating system.
-func (d *Device) carryIncoming() error {
-	buffer := make([]byte, udp.MaxSeries)
-	batch := incoming{device: d}
-	for {
-		n, size, source, err := d.conn.Receive(buffer)
-		if err != nil {
-			return fmt.Errorf("read from network: %w", err)
-		}
-		batch.open(buffer[:n], size, source)
-		batch.deliver()
-	}
-}
-
 // Receive handles a datagram that hasn't arrived through the [Conn]. It may overwrite the datagram,
 // but doesn't keep it.
 func (d *Device) Receive(datagram []byte, source netip.AddrPort) {
 	if len(datagram) == 0 {
 		return
 	}
-	batch := incoming{device: d}
-	batch.open(datagram, len(datagram), source)
-	batch.deliver()
+	batch := incoming{device: d, source: source, series: datagram, size: len(datagram)}
+	batch.process()
+	batch.write()
 }
 
-// open decrypts a series of datagrams in place, and queues the handshake messages among them.
-func (b *incoming) open(series []byte, size int, source netip.AddrPort) {
+func (b *incoming) read() (isLarge bool, err error) {
+	if b.buffer == nil {
+		b.buffer = make([]byte, udp.MaxSeries)
+	}
+	n, size, source, err := b.device.conn.Receive(b.buffer)
+	if err != nil {
+		return false, fmt.Errorf("read from network: %w", err)
+	}
+	b.series, b.size, b.source = b.buffer[:n], size, source
+	return n >= largeBatch, nil
+}
+
+// process decrypts the datagrams where they are, and queues the handshake messages among them.
+func (b *incoming) process() {
 	b.messages, b.packets = b.messages[:0], b.packets[:0]
-	for datagram := range slices.Chunk(series, size) {
+	for datagram := range slices.Chunk(b.series, b.size) {
 		kind, err := wire.Classify(datagram)
 		switch {
 		case err != nil:
-			b.device.log.Debug("dropped datagram", "source", source, "reason", err)
+			b.device.log.Debug("dropped datagram", "source", b.source, "reason", err)
 		case kind == wire.TypeTransport:
-			b.openTransport(datagram, source)
+			b.open(datagram)
 		default:
-			b.device.queueHandshake(handshakeMessage{kind: kind, datagram: bytes.Clone(datagram), source: source})
+			b.device.queueHandshake(handshakeMessage{kind: kind, datagram: bytes.Clone(datagram), source: b.source})
 		}
 	}
 	sameSession := func(run []incomingMessage, next incomingMessage) bool { return next.session == run[0].session }
 	for messages := range runs(b.messages, sameSession) {
 		s := messages[0].session
-		for _, m := range s.peer.receivedTransport(s, source, messages) {
+		for _, m := range s.peer.receivedTransport(s, b.source, messages) {
 			if s.control {
-				b.device.queueControl(m, source)
+				b.device.queueControl(m, b.source)
 			} else if packet := b.device.unwrap(m.content, s.peer); packet != nil {
 				b.packets = append(b.packets, packet)
 			}
@@ -82,20 +85,20 @@ func (b *incoming) open(series []byte, size int, source netip.AddrPort) {
 	}
 }
 
-// openTransport decrypts a transport message.
-func (b *incoming) openTransport(datagram []byte, source netip.AddrPort) {
+// open decrypts a transport message.
+func (b *incoming) open(datagram []byte) {
 	message, err := wire.ParseTransport(datagram)
 	if err != nil {
 		return
 	}
 	s := b.device.indices.session(message.Receiver)
 	if s == nil {
-		b.device.log.Debug("dropped transport message", "source", source, "reason", "unknown session")
+		b.device.log.Debug("dropped transport message", "source", b.source, "reason", "unknown session")
 		return
 	}
 	content, err := s.open(message, &b.nonce)
 	if err != nil {
-		s.peer.log.Debug("dropped transport message", "source", source, "reason", err)
+		s.peer.log.Debug("dropped transport message", "source", b.source, "reason", err)
 		return
 	}
 	b.messages = append(b.messages, incomingMessage{s, message.Counter, len(datagram), content})
@@ -133,8 +136,8 @@ func (d *Device) unwrap(content []byte, p *peer) []byte {
 	return packet
 }
 
-// deliver passes the packets on to the operating system.
-func (b *incoming) deliver() {
+// write passes the packets on to the operating system.
+func (b *incoming) write() {
 	if len(b.packets) == 0 {
 		return
 	}

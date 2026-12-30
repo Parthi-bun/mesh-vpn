@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"meshvpn/internal/noise"
-	"meshvpn/internal/udp"
 	"meshvpn/internal/wire"
 )
 
@@ -140,22 +139,50 @@ func TestRuns(t *testing.T) {
 	}
 }
 
-// silentNetwork and silentTUN do nothing, and that very fast.
-type (
-	silentNetwork struct{ Conn }
-	silentTUN     struct{ TUN }
-)
+// loopConn always delivers the last series that was sent. It takes no time.
+type loopConn struct {
+	Conn
+	series []byte
+	size   int
+}
 
-func (silentNetwork) Send([]byte, int, netip.AddrPort) error { return nil }
+func (c *loopConn) Send(series []byte, size int, _ netip.AddrPort) error {
+	c.series, c.size = append(c.series[:0], series...), size
+	return nil
+}
 
-func (silentTUN) Write([][]byte) error { return nil }
+func (c *loopConn) Receive(buffer []byte) (n, size int, source netip.AddrPort, err error) {
+	return copy(buffer, c.series), c.size, netip.MustParseAddrPort("192.0.2.1:1000"), nil
+}
 
-// newBusyPair returns two devices with a session, and packets for the first one to send. The devices
-// aren't running, so the caller decides when they do what.
-func newBusyPair(tb testing.TB) (sender, receiver *Device, packets [][]byte) {
+// loadedTUN always has the same packets for the tunnel, and counts those that come out of it.
+type loadedTUN struct {
+	TUN
+	packets [][]byte
+	arrived int
+}
+
+func (t *loadedTUN) Read(add func(size int) []byte) error {
+	for _, packet := range t.packets {
+		copy(add(len(packet)), packet)
+	}
+	return nil
+}
+
+func (t *loadedTUN) Write(packets [][]byte) error { t.arrived += len(packets); return nil }
+
+const packetsAtOnce = 40
+
+// newBusyPair returns batches at the two ends of a tunnel. Whatever the first one sends, the other one
+// receives. Nothing happens by itself.
+func newBusyPair(tb testing.TB) (*outgoing, *incoming) {
 	tb.Helper()
 	keys := []noise.PrivateKey{noise.GeneratePrivateKey(), noise.GeneratePrivateKey()}
 	addresses := []netip.Addr{netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("10.0.0.2")}
+	conn, tun := new(loopConn), new(loadedTUN)
+	for range packetsAtOnce {
+		tun.packets = append(tun.packets, newPacket(addresses[0], addresses[1], strings.Repeat("x", testMTU-20)))
+	}
 	var devices []*Device
 	for i, key := range keys {
 		peer, err := noise.NewIdentity(keys[1-i])
@@ -166,81 +193,67 @@ func newBusyPair(tb testing.TB) (sender, receiver *Device, packets [][]byte) {
 			PublicKey:  peer.PublicKey(),
 			AllowedIPs: []netip.Prefix{netip.PrefixFrom(addresses[1-i], 32)},
 			Endpoint:   netip.MustParseAddrPort("192.0.2.1:1000"),
-		}}}, silentTUN{}, silentNetwork{}, slog.New(slog.DiscardHandler))
+		}}}, tun, conn, slog.New(slog.DiscardHandler))
 		if err != nil {
 			tb.Fatal(err)
 		}
-		devices = append(devices, device)
 		p := device.peers.Load().byKey[peer.PublicKey()]
-		s := newSession(p, noise.SessionKeys{Send: [32]byte{byte(i)}, Receive: [32]byte{byte(1 - i)}}, 1, 1, false)
-		p.keys.current = s
-		device.indices.entries = map[uint32]indexEntry{1: {peer: p, session: s}}
 		tb.Cleanup(p.stop)
+		p.keys.current = newSession(p, noise.SessionKeys{Send: [32]byte{byte(i)}, Receive: [32]byte{byte(1 - i)}}, 1, 1, false)
+		device.indices.entries = map[uint32]indexEntry{1: {peer: p, session: p.keys.current}}
+		devices = append(devices, device)
 	}
-	for range 40 {
-		packets = append(packets, newPacket(addresses[0], addresses[1], strings.Repeat("x", testMTU-20)))
-	}
-	return devices[0], devices[1], packets
+	return &outgoing{device: devices[0]}, &incoming{device: devices[1]}
 }
 
-// carry sends packets the way that carryOutgoing does.
-func (b *outgoing) carry(packets [][]byte) {
-	b.clear()
-	for _, packet := range packets {
-		copy(b.add(len(packet)), packet)
+// carry carries one batch all the way.
+func carry(tb testing.TB, b batch) {
+	tb.Helper()
+	if isLarge, err := b.read(); err != nil || !isLarge {
+		tb.Fatalf("read() = %t, %v", isLarge, err)
 	}
-	b.route()
-	b.seal()
-	b.send()
+	b.process()
+	b.write()
 }
 
 // TestPacketsNeedNoAllocations keeps the garbage collector out of the way of the packets.
 func TestPacketsNeedNoAllocations(t *testing.T) {
-	sender, receiver, packets := newBusyPair(t)
-	out, in := outgoing{device: sender}, incoming{device: receiver}
-	size := testMTU + wire.TransportOverhead
-	received := 0
-	source := netip.MustParseAddrPort("192.0.2.1:1000")
-	allocations := testing.AllocsPerRun(100, func() {
-		out.carry(packets)
-		in.open(out.memory, size, source)
-		in.deliver()
-		received += len(in.packets)
+	out, in := newBusyPair(t)
+	const rounds = 100
+	allocations := testing.AllocsPerRun(rounds, func() {
+		carry(t, out)
+		carry(t, in)
 	})
-	if received < 100*len(packets) {
-		t.Errorf("only %d packets arrived", received)
+	if arrived := in.device.tun.(*loadedTUN).arrived; arrived < rounds*packetsAtOnce {
+		t.Errorf("only %d packets arrived", arrived)
 	}
-	// Dividing the batch takes a few, but no more for a larger one.
-	if perPacket := allocations / float64(len(packets)); perPacket > 0.5 {
+	// A batch may take a few, but not more if it is larger.
+	if perPacket := allocations / packetsAtOnce; perPacket > 0.5 {
 		t.Errorf("%.1f allocations for each packet", perPacket)
 	}
 }
 
 func BenchmarkOutgoing(b *testing.B) {
-	sender, _, packets := newBusyPair(b)
-	batch := outgoing{device: sender}
-	b.SetBytes(int64(len(packets) * testMTU))
-	b.ReportAllocs()
-	for b.Loop() {
-		batch.carry(packets)
-	}
-	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*len(packets)), "ns/packet")
+	out, _ := newBusyPair(b)
+	measure(b, func() { carry(b, out) })
 }
 
 func BenchmarkIncoming(b *testing.B) {
-	sender, receiver, packets := newBusyPair(b)
-	out, in := outgoing{device: sender}, incoming{device: receiver}
-	series := make([]byte, 0, udp.MaxSeries)
-	source := netip.MustParseAddrPort("192.0.2.1:1000")
-	b.SetBytes(int64(len(packets) * testMTU))
+	out, in := newBusyPair(b)
+	measure(b, func() {
+		b.StopTimer() // No message can be received twice.
+		carry(b, out)
+		b.StartTimer()
+		carry(b, in)
+	})
+}
+
+// measure reports how long a batch takes, and each of its packets.
+func measure(b *testing.B, carry func()) {
+	b.SetBytes(packetsAtOnce * testMTU)
 	b.ReportAllocs()
 	for b.Loop() {
-		b.StopTimer() // Every message can be received only once.
-		out.carry(packets)
-		series = append(series[:0], out.memory...)
-		b.StartTimer()
-		in.open(series, testMTU+wire.TransportOverhead, source)
-		in.deliver()
+		carry()
 	}
-	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*len(packets)), "ns/packet")
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*packetsAtOnce), "ns/packet")
 }

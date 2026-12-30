@@ -1,16 +1,17 @@
 // Package device is a WireGuard node: it encrypts the packets that enter a tunnel
 // and sends them to the right peer, and does the reverse for those that arrive.
 //
-// Three goroutines do the work, and timers start short-lived ones:
+// A few goroutines do the work, and timers start short-lived ones:
 //
-//	TUN device  ->   carryOutgoing    -> network
-//	network     ->   carryIncoming    -> TUN device
-//	                      |
-//	                      v
-//	               processHandshakes  -> network
+//	TUN device  ->  several for [outgoing]  ->  network
+//	network     ->  several for [incoming]  ->  TUN device
+//	                          |
+//	                          v
+//	                one for handshakes      ->  network
 //
 // Packets travel in batches. A system call takes about as long as encrypting a packet, and one is
-// enough for many of them.
+// enough for many of them. Several batches can be encrypted at the same time, and still leave in the
+// order in which they came. See [lane].
 //
 // Handshakes have their own goroutine because their public-key operations are
 // slow. The queue in front of it is bounded, so a flood of handshake messages
@@ -27,6 +28,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,6 +44,12 @@ const (
 	minMTU = 576
 	// maxMTU leaves room for the headers around the largest encrypted packet.
 	maxMTU = 1<<16 - 1 - 40 - 8 - wire.TransportOverhead
+
+	// maxCarriers is how many goroutines carry packets in each direction, if there are that many
+	// processors.
+	maxCarriers = 4
+	// largeBatch is how many bytes keep a goroutine busy for longer than it takes to wake up another.
+	largeBatch = 8 << 10
 )
 
 // TUN is the side of the tunnel that faces the operating system.
@@ -282,8 +290,11 @@ func (d *Device) Run(ctx context.Context) error {
 		<-running.Done()
 		closeErr = errors.Join(d.tun.Close(), d.conn.Close())
 	})
-	loops.Go(func() { stop(d.carryOutgoing()) })
-	loops.Go(func() { stop(d.carryIncoming()) })
+	outside, inside := newLane(), newLane()
+	for range min(runtime.GOMAXPROCS(0), maxCarriers) {
+		loops.Go(func() { stop(outside.carry(&outgoing{device: d})) })
+		loops.Go(func() { stop(inside.carry(&incoming{device: d})) })
+	}
 	loops.Go(func() { d.processHandshakes(running) })
 	d.setRunning(true)
 

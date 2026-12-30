@@ -6,9 +6,8 @@
 
 - *A lock or atomic variable for each field.* This is what fast implementations do. It takes careful reasoning to be sure that every combination of states is valid.
 - *A goroutine per peer that receives events over a channel.* Equally easy to reason about, but every packet would pass through one more channel.
-- *Encrypting in parallel on several cores.* Needs extra work to keep packets in order. This is planned, and will be guided by measurements.
 
 **Consequences**
 
-- One peer uses at most one core for encryption.
+- Several goroutines can encrypt packets for the same peer [at the same time](0016-batches-in-lanes.md). They only wait for each other to number the packets.
 - The timer check matters. A Go timer that is stopped may already have started its function, which then waits for the mutex. Without the check it would act on a situation that no longer exists.

@@ -31,22 +31,14 @@ type outgoingMessage struct {
 	endpoint netip.AddrPort
 }
 
-// carryOutgoing sends every packet that the operating system routes into the tunnel to the peer that
-// owns its destination.
-func (d *Device) carryOutgoing() error {
-	batch := outgoing{device: d}
-	for {
-		batch.clear()
-		if err := d.tun.Read(batch.add); err != nil {
-			return fmt.Errorf("read from tunnel device: %w", err)
-		}
-		batch.route()
-		batch.seal()
-		batch.send()
+func (b *outgoing) read() (isLarge bool, err error) {
+	b.memory, b.messages = b.memory[:0], b.messages[:0]
+	if err := b.device.tun.Read(b.add); err != nil {
+		return false, fmt.Errorf("read from tunnel device: %w", err)
 	}
+	b.route()
+	return len(b.memory) >= largeBatch, nil
 }
-
-func (b *outgoing) clear() { b.memory, b.messages = b.memory[:0], b.messages[:0] }
 
 // add returns room for another packet. It is only valid until the next call.
 func (b *outgoing) add(size int) (packet []byte) {
@@ -92,8 +84,8 @@ func (d *Device) recipient(data []byte) *peer {
 	return p
 }
 
-// seal encrypts the packets that can leave.
-func (b *outgoing) seal() {
+// process encrypts the packets that can leave.
+func (b *outgoing) process() {
 	for _, m := range b.messages {
 		if m.session != nil {
 			m.session.seal(b.memory[m.start:m.end], m.counter, &b.nonce)
@@ -101,8 +93,8 @@ func (b *outgoing) seal() {
 	}
 }
 
-// send sends all datagrams, as many as possible together.
-func (b *outgoing) send() {
+// write sends all datagrams, as many as possible together.
+func (b *outgoing) write() {
 	for series := range runs(b.messages, isSeries) {
 		first, last := series[0], series[len(series)-1]
 		if first.session != nil {

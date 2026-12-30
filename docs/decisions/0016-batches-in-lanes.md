@@ -1,0 +1,17 @@
+# 16. Batches that can't overtake each other
+
+**Decision:** Up to four goroutines carry packets from the operating system to the network, and four carry them the other way. Each one takes a batch all the way: it reads up to 64 KiB, encrypts or decrypts them, and writes them. The goroutines take turns to read, and write in the order in which they have read. In between, they work at the same time.
+
+**Considered**
+
+- *A goroutine for each step.* `wireguard-go` works like this: one goroutine reads, several encrypt, and there is one for each peer that sends. Every batch wakes up two more goroutines on its way.
+- *Letting packets overtake each other.* WireGuard allows it. But TCP takes packets in the wrong order for a sign of losses, and slows down.
+- *One goroutine for each peer or connection.* This keeps the order, too. But then a single large transfer would still use only one processor, and that's where the limit matters most.
+
+**Consequences**
+
+- A single TCP connection can use several processors in each direction.
+- It takes longer to wake up another goroutine than to encrypt a few packets. So a goroutine with a small batch keeps its turn, as long as nothing before it is unfinished. The second half of that rule is important. At first, it was missing: a goroutine with two packets kept the turn, and waited for the 45 packets before them to be written. Meanwhile nobody could read, and there was no gain at all.
+- A goroutine that hands over its turn also gives up its processor, and moves to another one. Without this, the gain was gone as well. When a goroutine wakes up another and carries on, Go lets the other one wait for about 50 µs before a free processor takes it over. By then, the batch is almost finished.
+- Packets get their numbers during the turn, so they also leave in the order of their numbers. The other side may check the numbers of several batches in any order, which is what WireGuard's window for late packets is there for.
+- Each goroutine has its own memory for a batch. All of them together take about half a megabyte.
