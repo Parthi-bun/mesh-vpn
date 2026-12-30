@@ -1,6 +1,7 @@
 package tun
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -87,6 +88,57 @@ func (d *Device) BringUp(mtu int, address netip.Prefix) error {
 	request.SetUint16(request.Uint16() | unix.IFF_UP)
 	if err := unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, request); err != nil {
 		return fmt.Errorf("bring up %s: %w", d.name, err)
+	}
+	return nil
+}
+
+// LimitSegments sets how many smaller packets a large TCP packet can stand for. It only affects
+// connections that begin afterwards.
+func (d *Device) LimitSegments(limit int) error {
+	link, err := net.InterfaceByName(d.name)
+	if err != nil {
+		return fmt.Errorf("limit segments: %w", err)
+	}
+	request := struct {
+		Header    unix.NlMsghdr
+		Link      unix.IfInfomsg
+		Attribute unix.RtAttr
+		Limit     uint32
+	}{
+		Header:    unix.NlMsghdr{Type: unix.RTM_SETLINK, Flags: unix.NLM_F_REQUEST | unix.NLM_F_ACK},
+		Link:      unix.IfInfomsg{Index: int32(link.Index)},
+		Attribute: unix.RtAttr{Len: unix.SizeofRtAttr + 4, Type: unix.IFLA_GSO_MAX_SEGS},
+		Limit:     uint32(limit),
+	}
+	request.Header.Len = uint32(binary.Size(request))
+	message, err := binary.Append(nil, binary.NativeEndian, request)
+	if err != nil {
+		return fmt.Errorf("limit segments: %w", err)
+	}
+	if err := changeNetwork(message); err != nil {
+		return fmt.Errorf("limit segments of %s to %d: %w", d.name, limit, err)
+	}
+	return nil
+}
+
+// changeNetwork sends the kernel a netlink message with the wish to change something, and waits for the
+// answer.
+func changeNetwork(message []byte) error {
+	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	if err := unix.Sendto(fd, message, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+		return err
+	}
+	// The answer is always an error message. If all went well, the number of the error is zero.
+	var answer [unix.SizeofNlMsghdr + 4]byte
+	if _, _, err := unix.Recvfrom(fd, answer[:], 0); err != nil {
+		return err
+	}
+	if number := int32(binary.NativeEndian.Uint32(answer[unix.SizeofNlMsghdr:])); number != 0 {
+		return unix.Errno(-number)
 	}
 	return nil
 }

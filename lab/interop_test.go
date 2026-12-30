@@ -59,3 +59,13 @@ func TestSelfInterop(t *testing.T) {
 	a, b := tunnel(t, mesh, mesh, tunnelOptions{})
 	interop(t, a, b)
 }
+
+// TestLargePackets requires that Linux doesn't hand over more than fits into one series of datagrams.
+// With the default MTU, that is 45 datagrams of 1452 bytes.
+func TestLargePackets(t *testing.T) {
+	t.Parallel()
+	n, _ := tunnel(t, mesh, mesh, tunnelOptions{})
+	if out := n.Run(t, "ip", "-details", "link", "show", "dev", n.dev); !strings.Contains(out, " gso_max_segs 45 ") {
+		t.Errorf("expected a limit of 45 segments:\n%s", out)
+	}
+}

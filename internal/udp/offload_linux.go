@@ -70,12 +70,15 @@ func controlMessage(level, kind int32, size int) []byte {
 	return append(message, make([]byte, unix.CmsgSpace(size)-len(message))...)
 }
 
-// atOnce returns how many datagrams of a certain size one call can send.
+// LongestSeries returns how many datagrams of a certain size one system call can send.
+func LongestSeries(size int) int { return max(1, min(maxAtOnce, maxBytesAtOnce/size)) }
+
+// atOnce is LongestSeries, unless this version of Linux can't send series.
 func (o *offload) atOnce(size int) int {
 	if o.control == nil {
 		return 1
 	}
-	return max(1, min(maxAtOnce, maxBytesAtOnce/size))
+	return LongestSeries(size)
 }
 
 // sendAtOnce sends either all datagrams of a series, or none.

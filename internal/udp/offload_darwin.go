@@ -11,7 +11,10 @@ type offload struct{}
 
 func (offload) enable(*net.UDPConn) error { return nil }
 
-func (offload) atOnce(int) int { return 1 }
+// LongestSeries returns how many datagrams of a certain size one system call can send.
+func LongestSeries(int) int { return 1 }
+
+func (offload) atOnce(size int) int { return LongestSeries(size) }
 
 func (offload) sendAtOnce(*net.UDPConn, []byte, int, netip.AddrPort) error {
 	return errors.ErrUnsupported

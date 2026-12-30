@@ -93,6 +93,9 @@ func attach(fd int, unit uint32) (string, error) {
 	return unix.GetsockoptString(fd, unix.AF_SYS_CONTROL, utunInterfaceName)
 }
 
+// LimitSegments does nothing, because macOS never hands over packets that are larger than the MTU.
+func (d *Device) LimitSegments(int) error { return nil }
+
 // BringUp sets the MTU of the device and enables it. The device gets an IPv4 address, and
 // a route to the network around it, unless the address is the zero Prefix. The system
 // forgets both when the device is gone.

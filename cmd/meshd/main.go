@@ -34,6 +34,7 @@ import (
 	"meshvpn/internal/node"
 	"meshvpn/internal/tun"
 	"meshvpn/internal/udp"
+	"meshvpn/internal/wire"
 )
 
 // defaultMTU leaves room on a 1500-byte link for the headers around an encrypted
@@ -108,7 +109,7 @@ func openMeshTUN(name string, mtu int, address netip.Prefix, members *names.Serv
 	if err != nil {
 		return nil, errors.Join(err, tunnel.Close())
 	}
-	if err := tunnel.BringUp(mtu, address); err != nil {
+	if err := bringUp(tunnel, mtu, address, log); err != nil {
 		return nil, errors.Join(err, tunnel.Close(), protection.Remove())
 	}
 	log.Info("network interface is up", "interface", tunnel.Name(), "address", address, "mtu", mtu)
@@ -120,6 +121,16 @@ func openMeshTUN(name string, mtu int, address netip.Prefix, members *names.Serv
 
 func (t meshTUN) Close() error {
 	return errors.Join(t.members.Close(), t.Device.Close(), t.protection.Remove())
+}
+
+// bringUp enables a TUN device whose packets suit the socket. A large TCP packet should become a single
+// series of datagrams. Otherwise, the few that are left over become another one, which costs almost as
+// much as the first.
+func bringUp(tunnel *tun.Device, mtu int, address netip.Prefix, log *slog.Logger) error {
+	if err := tunnel.LimitSegments(udp.LongestSeries(mtu + wire.TransportOverhead)); err != nil {
+		log.Warn("large transfers will be slower than necessary", "error", err)
+	}
+	return tunnel.BringUp(mtu, address)
 }
 
 // runAlone runs a tunnel without a mesh.
@@ -137,7 +148,7 @@ func runAlone(ctx context.Context, name, path, statusDir string, mtu int, log *s
 	if err != nil {
 		return errors.Join(err, conn.Close())
 	}
-	if err := tunnel.BringUp(mtu, netip.Prefix{}); err != nil {
+	if err := bringUp(tunnel, mtu, netip.Prefix{}, log); err != nil {
 		return errors.Join(err, tunnel.Close(), conn.Close())
 	}
 	d, err := device.New(device.Config{
