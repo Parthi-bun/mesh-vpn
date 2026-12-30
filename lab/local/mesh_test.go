@@ -118,7 +118,8 @@ type mesh struct {
 	own, mirror netip.Addr
 }
 
-func (m *mesh) state() string { return filepath.Join(m.dir, "state") }
+func (m *mesh) state() string       { return filepath.Join(m.dir, "state") }
+func (m *mesh) mirrorState() string { return filepath.Join(m.dir, "mirror") }
 
 func (m *mesh) ctl(command string, args ...string) (string, error) {
 	return try(filepath.Join(*programs, "meshctl"), append([]string{command, "-state", m.state()}, args...)...)
@@ -247,15 +248,14 @@ func (m *mesh) startMirror(t *testing.T, joinKey string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(m.dir, "mirror")
-	if err := node.Join(t.Context(), dir, key); err != nil {
+	if err := node.Join(t.Context(), m.mirrorState(), key); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	opened, done := make(chan netip.Addr, 1), make(chan error, 1)
 	go func() {
 		done <- node.Run(ctx, node.Config{
-			Dir: dir,
+			Dir: m.mirrorState(),
 			MTU: 1420,
 			OpenTUN: func(address netip.Prefix) (device.TUN, error) {
 				opened <- address.Addr()
@@ -327,10 +327,14 @@ func ping(host string) error {
 // mustPing requires that the other member can be reached, and by its name as well.
 func (m *mesh) mustPing(t *testing.T) {
 	t.Helper()
+	// A member is online before it is connected to the relay. What anybody sends it in between is lost,
+	// and the next attempt comes five seconds later.
 	eventually(t, 15*time.Second, func() error {
-		status, err := node.GetStatus(t.Context(), m.state())
-		if err != nil || !status.Relay || len(status.Peers) != 1 || !status.Peers[0].Online {
-			return fmt.Errorf("the other member isn't online: %+v (error: %v)", status, err)
+		for _, dir := range []string{m.state(), m.mirrorState()} {
+			status, err := node.GetStatus(t.Context(), dir)
+			if err != nil || !status.Relay || len(status.Peers) != 1 || !status.Peers[0].Online {
+				return fmt.Errorf("the members aren't ready for each other: %+v (error: %v)", status, err)
+			}
 		}
 		return nil
 	})
