@@ -101,10 +101,13 @@ jobs:
       - uses: actions/attest@v4
         with:
           subject-path: archives/*.tar.gz
-      - name: Publish the archives, with what the changelog says about this version
+      - name: Check the signatures, and publish the archives with what the changelog says about this version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          for archive in archives/*.tar.gz; do
+            gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY"
+          done
           awk -v version="$GITHUB_REF_NAME" '$1 == "##" { found = $2 == version; next } found' CHANGELOG.md >notes.md
           grep -q . notes.md
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md archives/*
