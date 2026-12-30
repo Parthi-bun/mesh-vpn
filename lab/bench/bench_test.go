@@ -42,6 +42,7 @@ func TestPurposeOf(t *testing.T) {
 		{"iperf3", "tun_net_xmit\ntcp_sendmsg", program},
 		{"meshd", "golang.org/x/crypto/chacha20.xorKeyStreamVX.abi0\nmeshvpn/internal/device.(*session).seal", "encryption"},
 		{"meshd", "__wake_up_sync_key\nudp_sendmsg\nnet.(*UDPConn).WriteMsgUDPAddrPort", "send"},
+		{"meshd", "tun_get_user\nos.(*File).Write\nmain.meshTUN.Write", "write-TUN"},
 		{"kworker/u8:1-wg-crypt", "wg_packet_encrypt_worker\nprocess_one_work", "rest"},
 	} {
 		if got := purposeOf(sample.thread, sample.stack); got != sample.want {

@@ -15,7 +15,8 @@ const (
 )
 
 // purposes divide the work of a VPN. A sample belongs to the first one that has a part of a function's
-// name in the call stack. The names come from this VPN, wireguard-go and the kernel.
+// name in the call stack. The names come from this VPN, wireguard-go and the kernel. The only file that
+// either of the first two uses is the TUN device.
 var purposes = []struct {
 	name  string
 	parts []string
@@ -23,8 +24,8 @@ var purposes = []struct {
 	{"encryption", []string{"chacha", "poly1305"}},
 	// For the next three, the kernel does most of the work. A packet that is written to a TUN device,
 	// or sent through the virtual cable, goes all the way to the socket of whoever receives it.
-	{"read-TUN", []string{"tun.(*queue).read", "tun.(*Device).Read", "tun.(*NativeTun).Read"}},
-	{"write-TUN", []string{"tun.(*queue).write", "tun.(*Device).Write", "tun.(*NativeTun).Write", "wg_packet_rx_poll"}},
+	{"read-TUN", []string{"os.(*File).Read", "tun.(*queue).read", "tun.(*NativeTun).Read"}},
+	{"write-TUN", []string{"os.(*File).Write", "tun.(*queue).write", "tun.(*NativeTun).Write", "wg_packet_rx_poll"}},
 	{"send", []string{"net.(*UDPConn).Write", "conn.(*StdNetBind).Send", "wg_socket_send"}},
 	{"receive", []string{"net.(*UDPConn).Read", "conn.(*StdNetBind).receiveIP", "net_rx_action"}},
 	{"filter-and-routes", []string{"internal/filter.", "allowedips.", "AllowedIPs"}},
