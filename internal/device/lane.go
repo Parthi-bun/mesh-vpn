@@ -1,7 +1,5 @@
 package device
 
-import "runtime"
-
 // lane has several goroutines carry batches in the same direction. They encrypt or decrypt at the same
 // time, but can't overtake each other: batches are written in the order in which they were read.
 type lane struct {
@@ -48,7 +46,6 @@ func (l lane) carry(b batch) error {
 		l.turn <- written
 		// Go hesitates to move a goroutine that has just been woken up to another processor. That takes
 		// about as long as a batch. So the next goroutine gets this processor, and this one moves.
-		runtime.Gosched()
 		b.process()
 		<-previous
 		b.write()
