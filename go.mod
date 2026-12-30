@@ -3,6 +3,10 @@ module meshvpn
 
 go 1.26.0
 
+// Everything is built with this version. Once a newer one corrects a vulnerability that matters here, the
+// scan in CI fails.
+toolchain go1.26.12
+
 require golang.org/x/sys v0.51.0
 
 require (

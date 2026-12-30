@@ -34,6 +34,10 @@ jobs:
           go build -C tools -o "$RUNNER_TEMP/staticcheck" honnef.co/go/tools/cmd/staticcheck
           go vet -tags lab ./...
           "$RUNNER_TEMP/staticcheck" -tags lab ./...
+      - name: Known vulnerabilities in Go and in dependencies
+        run: |
+          go build -C tools -o "$RUNNER_TEMP/govulncheck" golang.org/x/vuln/cmd/govulncheck
+          "$RUNNER_TEMP/govulncheck" -tags lab ./...
       - name: Shell scripts
         run: git ls-files '*.sh' | xargs shellcheck
       - name: Unit tests
