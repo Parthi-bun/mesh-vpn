@@ -30,10 +30,12 @@ import (
 	"meshvpn/internal/config"
 	"meshvpn/internal/device"
 	"meshvpn/internal/firewall"
+	"meshvpn/internal/metrics"
 	"meshvpn/internal/names"
 	"meshvpn/internal/node"
 	"meshvpn/internal/tun"
 	"meshvpn/internal/udp"
+	"meshvpn/internal/version"
 	"meshvpn/internal/wire"
 )
 
@@ -61,6 +63,8 @@ func run(ctx context.Context, args []string) error {
 	statusDir := flags.String("status-dir", "", "private `directory` for meshctl status with -config")
 	path := flags.String("config", "", "`file` with keys and peers, to run without a mesh")
 	mtu := flags.Int("mtu", defaultMTU, "largest packet, in `bytes`, that enters the tunnel")
+	metricsAddress := flags.String("metrics", "", "`address:port` where Prometheus can read metrics, without a password")
+	showVersion := flags.Bool("version", false, "print the version and exit")
 	var level slog.Level
 	flags.TextVar(&level, "log-level", slog.LevelInfo, "least important `level` to log: debug, info, warn or error")
 	if err := flags.Parse(args); err != nil {
@@ -69,21 +73,26 @@ func run(ctx context.Context, args []string) error {
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
+	if *showVersion {
+		fmt.Println(version.String())
+		return nil
+	}
 	if (*state == "") == (*path == "") {
 		return errors.New("either -state or -config is required")
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	if *path != "" {
-		return runAlone(ctx, *name, *path, *statusDir, *mtu, log)
+		return runAlone(ctx, *name, *path, *statusDir, *metricsAddress, *mtu, log)
 	}
 	if *statusDir != "" {
 		return errors.New("-status-dir requires -config")
 	}
 	members := names.NewServer(log)
 	return node.Run(ctx, node.Config{
-		Dir:        *state,
-		MTU:        *mtu,
-		SetMembers: members.SetMembers,
+		Dir:            *state,
+		MTU:            *mtu,
+		MetricsAddress: *metricsAddress,
+		SetMembers:     members.SetMembers,
 		OpenTUN: func(address netip.Prefix) (device.TUN, error) {
 			return openMeshTUN(*name, *mtu, address, members, log)
 		},
@@ -134,7 +143,7 @@ func bringUp(tunnel *tun.Device, mtu int, address netip.Prefix, log *slog.Logger
 }
 
 // runAlone runs a tunnel without a mesh.
-func runAlone(ctx context.Context, name, path, statusDir string, mtu int, log *slog.Logger) error {
+func runAlone(ctx context.Context, name, path, statusDir, metricsAddress string, mtu int, log *slog.Logger) error {
 	settings, err := readConfig(path)
 	if err != nil {
 		return err
@@ -165,6 +174,10 @@ func runAlone(ctx context.Context, name, path, statusDir string, mtu int, log *s
 			return errors.Join(err, tunnel.Close(), conn.Close())
 		}
 		defer closeStatus()
+	}
+	collect := func() []*metrics.Family { return node.TunnelStatus(tunnel.Name(), d).Metrics() }
+	if err := metrics.Start(ctx, metricsAddress, collect, log); err != nil {
+		return errors.Join(err, tunnel.Close(), conn.Close())
 	}
 	log.Info("tunnel is up", "interface", tunnel.Name(), "port", conn.Port(), "mtu", mtu, "peers", len(settings.Peers))
 	return d.Run(ctx)

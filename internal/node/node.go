@@ -26,11 +26,13 @@ import (
 	"meshvpn/internal/device"
 	"meshvpn/internal/filter"
 	"meshvpn/internal/jsonfile"
+	"meshvpn/internal/metrics"
 	"meshvpn/internal/netwatch"
 	"meshvpn/internal/noise"
 	"meshvpn/internal/pace"
 	"meshvpn/internal/paths"
 	"meshvpn/internal/udp"
+	"meshvpn/internal/version"
 )
 
 const (
@@ -59,6 +61,9 @@ type Config struct {
 	// SetMembers receives the address of every member, this node included, by name. It is called
 	// before OpenTUN, and again after every change. It may be nil.
 	SetMembers func(map[string]netip.Addr)
+	// MetricsAddress is where to serve the numbers in the status for Prometheus. It is an address of this
+	// computer, which may be the one in the mesh, and a port. If it is empty, there are none.
+	MetricsAddress string
 	// WatchNetwork calls changed when this computer gets into another network or wakes up, until
 	// ctx is cancelled. If it is nil, the operating system is asked.
 	WatchNetwork WatchNetwork
@@ -133,6 +138,11 @@ func Run(ctx context.Context, config Config) error {
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	collect := func() []*metrics.Family { return n.status().Metrics() }
+	if err := metrics.Start(ctx, config.MetricsAddress, collect, n.log); err != nil {
+		stop() // This way, Run only closes everything.
+		return errors.Join(err, n.device.Run(ctx), listener.Close())
+	}
 	n.stay.Store(newStay(ctx))
 	var helpers sync.WaitGroup
 	helpers.Go(n.paths.Run) // Until the device closes it.
@@ -356,6 +366,7 @@ func (n *node) update(network control.Network) {
 
 // Status describes a running node.
 type Status struct {
+	Version       string         `json:"version"`              // Of meshd.
 	Standalone    bool           `json:"standalone,omitempty"` // A single tunnel, with no mesh server.
 	Name          string         `json:"name"`
 	Address       netip.Addr     `json:"address"`
@@ -368,6 +379,8 @@ type Status struct {
 	Ignored  []string  `json:"ignored,omitempty"`
 	Overlaps []Overlap `json:"overlaps,omitempty"`
 	Peers    []Peer    `json:"peers"`
+	// Drops counts the packets and messages that went no further, for every possible reason.
+	Drops []device.Drop `json:"drops"`
 }
 
 // Peer describes another member of the mesh, and the tunnel to it.
@@ -384,18 +397,28 @@ type Peer struct {
 	Search  time.Duration  `json:"search"`  // How long it took to find it.
 	// LastHandshake is zero if there hasn't been one.
 	LastHandshake time.Time `json:"lastHandshake"`
+	// Handshakes is how many have led to a session, and HandshakeTimeouts how many of this node's own
+	// have been given up without an answer.
+	Handshakes        uint64 `json:"handshakes"`
+	HandshakeTimeouts uint64 `json:"handshakeTimeouts"`
 	// PostQuantumRequired follows from both signed claims. PostQuantum means the
 	// tunnel can already carry traffic under the resulting key.
-	PostQuantumRequired bool   `json:"postQuantumRequired"`
-	PostQuantum         bool   `json:"postQuantum"`
-	Sent                uint64 `json:"sent"`
-	Received            uint64 `json:"received"`
+	PostQuantumRequired bool `json:"postQuantumRequired"`
+	PostQuantum         bool `json:"postQuantum"`
+	// Sent and Received count the bytes of encrypted packets.
+	Sent     uint64 `json:"sent"`
+	Received uint64 `json:"received"`
+	// RelaySent and RelayReceived count the bytes of everything that has gone through the relay, which
+	// includes handshakes.
+	RelaySent     uint64 `json:"relaySent"`
+	RelayReceived uint64 `json:"relayReceived"`
 }
 
 func (n *node) status() Status {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	status := Status{
+		Version:       version.String(),
 		Name:          n.view.self.Name,
 		Address:       n.view.self.Address.Addr(),
 		Server:        n.identity.Server,
@@ -403,6 +426,7 @@ func (n *node) status() Status {
 		Relay:         n.paths.HasRelay(),
 		PolicyVersion: n.view.policy.Version,
 		Ignored:       n.ignored,
+		Drops:         append(n.device.Drops(), device.Drop{Kind: "outgoing", Reason: "no path", Count: n.paths.Lost()}),
 	}
 	if n.problem != nil {
 		status.Problem = n.problem.Error()
@@ -417,7 +441,7 @@ func (n *node) status() Status {
 	}
 	for _, member := range n.view.others() {
 		tunnel, route := tunnels[member.PublicKey], n.paths.Route(member.PublicKey)
-		status.Peers = append(status.Peers, Peer{
+		status.Peers = append(status.Peers, describeTunnel(tunnel, Peer{
 			Name:                member.Name,
 			Address:             member.Address.Addr(),
 			Tags:                member.Tags,
@@ -426,12 +450,10 @@ func (n *node) status() Status {
 			Direct:              route.Direct,
 			Latency:             route.Latency,
 			Search:              route.Search,
-			LastHandshake:       tunnel.LastHandshake,
 			PostQuantumRequired: n.view.requiresPostQuantum(member),
-			PostQuantum:         tunnel.PostQuantum,
-			Sent:                tunnel.Sent,
-			Received:            tunnel.Received,
-		})
+			RelaySent:           route.RelaySent,
+			RelayReceived:       route.RelayReceived,
+		}))
 	}
 	slices.SortFunc(status.Peers, func(a, b Peer) int { return cmp.Compare(a.Name, b.Name) })
 	return status

@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+
+	"meshvpn/internal/version"
 )
 
 const usage = `Usage: meshctl COMMAND
@@ -28,6 +30,9 @@ On the administrator's computer:
   admin policy FILE  replace the rules about who may connect to whom
   admin revoke NAME  remove a node, for example because it was stolen
 
+Anywhere:
+  version            print the version of meshctl
+
 "meshctl COMMAND -h" lists the options of a command. They go before other arguments.
 `
 
@@ -41,6 +46,7 @@ var commands = map[string]command{
 	"ping":    ping,
 	"measure": measureNode,
 	"admin":   choose(adminCommands),
+	"version": printVersion,
 }
 
 var adminCommands = map[string]command{
@@ -81,6 +87,14 @@ func choose(commands map[string]command) command {
 		}
 		return commands[args[0]](ctx, args[1:])
 	}
+}
+
+func printVersion(_ context.Context, args []string) error {
+	if err := parse(newFlags("version", ""), args, 0, 0); err != nil {
+		return err
+	}
+	fmt.Println(version.String())
+	return nil
 }
 
 // newFlags returns the options of a command. The synopsis shows its other arguments.

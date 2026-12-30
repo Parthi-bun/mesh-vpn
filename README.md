@@ -278,6 +278,29 @@ Each time, it restarts the VPN with a new port, and without any memory of earlie
 
 Open connections through the mesh don't survive this. At the end, the VPN is on, as after `meshctl up`. If you press Ctrl+C before that, it may be off. If systemd looks after your node, hand it back with `sudo systemctl restart meshd`.
 
+### Monitoring
+
+Every node can describe in numbers what it does, in the format of [Prometheus](https://prometheus.io):
+
+```bash
+sudo bin/meshctl up -metrics 127.0.0.1:9586
+```
+
+They are at `http://127.0.0.1:9586/metrics`, and everybody who can reach that address can read them. With the node's address in the mesh instead of `127.0.0.1`, that is every member whom the rules allow to use this port. `mesh-control` has the same option, and `meshctl status -json` prints the same numbers.
+
+| Metric | What it says |
+|---|---|
+| `meshvpn_path{peer, type}` | Whether packets to a peer take a `direct` path or the `relay`. Without traffic, the peer is `idle` |
+| `meshvpn_path_latency_seconds{peer}` | How long a ping takes on the direct path |
+| `meshvpn_handshakes_total{peer}`, `meshvpn_handshake_timeouts_total{peer}` | How many handshakes have worked, and how many of this node's own weren't answered |
+| `meshvpn_last_handshake_timestamp_seconds{peer}`, `meshvpn_post_quantum{peer}` | When the last one was, and whether the session uses a post-quantum key |
+| `meshvpn_sent_bytes_total{peer}`, `meshvpn_received_bytes_total{peer}` | Encrypted traffic |
+| `meshvpn_relay_sent_bytes_total{peer}`, `meshvpn_relay_received_bytes_total{peer}` | How much of it has gone through the relay, handshakes included |
+| `meshvpn_dropped_total{kind, reason}` | Packets and handshake messages that went no further, such as those that the rules forbid |
+| `meshvpn_server_connected`, `meshvpn_relay_connected`, `meshvpn_policy_version` | The connection to the server, and which rules are in force |
+| `mesh_control_nodes_online`, `mesh_control_relay_nodes` | On the server: who is connected to it, and to its relay |
+| `mesh_control_relay_bytes_total`, `mesh_control_relay_datagrams_total`, `mesh_control_relay_dropped_total{reason}` | On the server: what the relay has passed on, and what it couldn't |
+
 ### Limits
 
 - The mesh is IPv4 only. The tunnels between nodes can use IPv6.
@@ -319,7 +342,9 @@ Open connections through the mesh don't survive this. At the end, the VPN is on,
 | `internal/tun` | Virtual network interfaces |
 | `internal/segment` | Divides large TCP packets, and joins them again |
 | `internal/udp` | Sockets that send and receive many datagrams with one system call |
+| `internal/metrics`, `internal/httpd` | Numbers for Prometheus, and the small HTTP servers for them and for `meshctl` |
 | `internal/command` | Runs commands of the operating system |
+| `internal/version` | From which release or commit the programs were built |
 | `cmd/natprobe`, `internal/natprobe` | Recognises the kind of NAT that a machine is behind |
 | `internal/measure` | Describes how quickly nodes connect, for the lab and for real networks |
 | `internal/stun` | The messages that tell a node its public address |

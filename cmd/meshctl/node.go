@@ -47,6 +47,7 @@ func up(ctx context.Context, args []string) error {
 	flags := newFlags("up", "")
 	state := stateFlag(flags)
 	name := interfaceFlag(flags)
+	metricsAddress := flags.String("metrics", "", "`address:port` where Prometheus can read metrics, without a password")
 	if err := parse(flags, args, 0, 0); err != nil {
 		return err
 	}
@@ -70,7 +71,7 @@ func up(ctx context.Context, args []string) error {
 			return fmt.Errorf("can't join: %w", err)
 		}
 	}
-	if err := startDaemon(ctx, dir, *name); err != nil {
+	if err := startDaemon(ctx, dir, "-interface", *name, "-metrics", *metricsAddress); err != nil {
 		return err
 	}
 	s, err := waitForServer(ctx, dir)
@@ -100,7 +101,7 @@ func join(ctx context.Context, dir string) error {
 }
 
 // startDaemon starts meshd in the background, and returns once it runs.
-func startDaemon(ctx context.Context, dir, name string) error {
+func startDaemon(ctx context.Context, dir string, options ...string) error {
 	path, err := findDaemon()
 	if err != nil {
 		return err
@@ -114,7 +115,7 @@ func startDaemon(ctx context.Context, dir, name string) error {
 		return err
 	}
 	defer log.Close()
-	daemon := exec.Command(path, "-state", dir, "-interface", name)
+	daemon := exec.Command(path, append([]string{"-state", dir}, options...)...)
 	daemon.Dir = "/"
 	daemon.Stdout, daemon.Stderr = log, log
 	daemon.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // It outlives this terminal.

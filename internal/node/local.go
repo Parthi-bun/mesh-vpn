@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"meshvpn/internal/device"
+	"meshvpn/internal/httpd"
+	"meshvpn/internal/version"
 )
 
 // A running node can be asked for its status, or to stop, through a socket in its state
@@ -69,16 +71,7 @@ func ServeTunnelStatus(ctx context.Context, dir, name string, d *device.Device, 
 		unlock()
 		return nil, err
 	}
-	status := func() Status {
-		s := Status{Standalone: true, Name: name}
-		for _, p := range d.Peers() {
-			s.Peers = append(s.Peers, Peer{
-				Name: p.PublicKey.String(), Direct: p.Endpoint, LastHandshake: p.LastHandshake,
-				Sent: p.Sent, Received: p.Received, PostQuantum: p.PostQuantum,
-			})
-		}
-		return s
-	}
+	status := func() Status { return TunnelStatus(name, d) }
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -90,6 +83,24 @@ func ServeTunnelStatus(ctx context.Context, dir, name string, d *device.Device, 
 		<-done
 		unlock()
 	}, nil
+}
+
+// TunnelStatus describes a standalone tunnel.
+func TunnelStatus(name string, d *device.Device) Status {
+	s := Status{Version: version.String(), Standalone: true, Name: name, Drops: d.Drops()}
+	for _, p := range d.Peers() {
+		s.Peers = append(s.Peers, describeTunnel(p, Peer{Name: p.PublicKey.String(), Direct: p.Endpoint}))
+	}
+	return s
+}
+
+// describeTunnel adds what the tunnel knows about a peer.
+func describeTunnel(tunnel device.PeerStatus, p Peer) Peer {
+	p.LastHandshake = tunnel.LastHandshake
+	p.Handshakes, p.HandshakeTimeouts = tunnel.Handshakes, tunnel.Timeouts
+	p.PostQuantum = tunnel.PostQuantum
+	p.Sent, p.Received = tunnel.Sent, tunnel.Received
+	return p
 }
 
 // serveLocal answers requests until ctx is cancelled.
@@ -106,22 +117,8 @@ func serveLocal(ctx context.Context, listener net.Listener, log *slog.Logger, st
 			stop()
 		})
 	}
-	server := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: localTimeout,
-		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelDebug),
-	}
-	served := make(chan error, 1)
-	go func() { served <- server.Serve(listener) }()
-	select {
-	case err := <-served:
+	if err := httpd.Serve(ctx, listener, mux, log); err != nil {
 		log.Error("can't be controlled any more", "error", err)
-	case <-ctx.Done():
-		timeout, cancel := context.WithTimeout(context.WithoutCancel(ctx), localTimeout)
-		defer cancel()
-		if err := errors.Join(server.Shutdown(timeout), server.Close()); err != nil {
-			log.Debug("local requests were cut off", "error", err)
-		}
 	}
 }
 

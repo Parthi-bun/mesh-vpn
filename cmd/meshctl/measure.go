@@ -134,7 +134,7 @@ func restart(ctx context.Context, dir, interfaceName string) error {
 	if err := node.ForgetPaths(dir); err != nil {
 		return err
 	}
-	return startDaemon(ctx, dir, interfaceName)
+	return startDaemon(ctx, dir, "-interface", interfaceName)
 }
 
 // waitForPeer returns once this node could reach another one through the relay.

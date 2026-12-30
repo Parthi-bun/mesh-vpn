@@ -25,8 +25,10 @@ import (
 
 	"meshvpn/internal/control"
 	"meshvpn/internal/coordinator"
+	"meshvpn/internal/metrics"
 	"meshvpn/internal/signed"
 	"meshvpn/internal/stun"
+	"meshvpn/internal/version"
 )
 
 func main() {
@@ -50,6 +52,8 @@ func run(ctx context.Context, args []string) error {
 	host := flags.String("host", "", "`name:port` under which nodes can reach this server (required)")
 	listen := flags.String("listen", "", "`address:port` to listen on, if not the port in -host on all addresses")
 	data := flags.String("data", "/var/lib/mesh-control", "`directory` for the server's key and database")
+	metricsAddress := flags.String("metrics", "", "`address:port` where Prometheus can read metrics, without a password")
+	showVersion := flags.Bool("version", false, "print the version and exit")
 	var level slog.Level
 	flags.TextVar(&level, "log-level", slog.LevelInfo, "least important `level` to log: debug, info, warn or error")
 	if err := flags.Parse(args); err != nil {
@@ -57,6 +61,10 @@ func run(ctx context.Context, args []string) error {
 	}
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if *showVersion {
+		fmt.Println(version.String())
+		return nil
 	}
 	if *host == "" || admin == (signed.PublicKey{}) {
 		return errors.New("-admin and -host are required")
@@ -88,6 +96,10 @@ func run(ctx context.Context, args []string) error {
 	// It has the same number as the TCP port, so that nodes know it.
 	stunServer, err := stun.Listen(listener.Addr().(*net.TCPAddr).AddrPort(), netip.AddrPort{})
 	if err != nil {
+		return errors.Join(err, listener.Close(), c.Close())
+	}
+	if err := metrics.Start(ctx, *metricsAddress, c.Metrics, log); err != nil {
+		stunServer.Close()
 		return errors.Join(err, listener.Close(), c.Close())
 	}
 	log.Info("ready", "address", control.Server{Host: *host, Fingerprint: fingerprint})
