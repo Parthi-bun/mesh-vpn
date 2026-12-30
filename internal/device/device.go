@@ -47,7 +47,7 @@ const (
 
 	// maxCarriers is how many goroutines carry packets in each direction, if there are that many
 	// processors.
-	maxCarriers = 4
+	maxCarriers = 1
 	// largeBatch is how many bytes keep a goroutine busy for longer than it takes to wake up another.
 	largeBatch = 8 << 10
 )
