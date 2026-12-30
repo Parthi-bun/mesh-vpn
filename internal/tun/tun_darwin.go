@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -47,7 +46,7 @@ func Create(name string) (*Device, error) {
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("create interface %s: %w", name, err), unix.Close(fd))
 	}
-	return &Device{name: actualName, packets: &utun{file: os.NewFile(uintptr(fd), actualName)}}, nil
+	return &Device{actualName, &queue{file: os.NewFile(uintptr(fd), actualName)}}, nil
 }
 
 // parseUnit returns the kernel's number for a name: 0 for any device that is free, 1 for
@@ -111,7 +110,7 @@ func (d *Device) BringUp(mtu int, address netip.Prefix) error {
 	if err := configure("inet", address.String(), address.Addr().String()); err != nil {
 		return err
 	}
-	d.packets = loopback{d.packets, address.Addr()}
+	d.queue.own = address.Addr()
 	return addRoute(address.Masked(), d.name)
 }
 
@@ -130,60 +129,52 @@ func addRoute(network netip.Prefix, interfaceName string) error {
 // macOS puts the address family in front of every packet, and expects it there as well.
 const familySize = 4
 
-// utun hides the address families.
-type utun struct {
+// queue is where macOS and this process exchange packets, one with each system call.
+type queue struct {
 	file *os.File
+	// own is the device's address, if it has one. Linux never lets packets for it out, but macOS sends
+	// them into the tunnel like all others.
+	own netip.Addr
 
-	readMu     sync.Mutex
 	readBuffer [familySize + maxPacketSize]byte
 
 	writeMu     sync.Mutex
 	writeBuffer []byte
 }
 
-func (u *utun) Read(b []byte) (int, error) {
-	u.readMu.Lock()
-	defer u.readMu.Unlock()
-	n, err := u.file.Read(u.readBuffer[:])
-	if err != nil {
-		return 0, err
-	}
-	return copy(b, u.readBuffer[min(familySize, n):n]), nil
-}
+func (q *queue) close() error { return q.file.Close() }
 
-func (u *utun) Write(packet []byte) (int, error) {
-	family := unix.AF_INET
-	if len(packet) > 0 && packet[0]>>4 == 6 {
-		family = unix.AF_INET6
-	}
-	u.writeMu.Lock()
-	defer u.writeMu.Unlock()
-	u.writeBuffer = binary.BigEndian.AppendUint32(u.writeBuffer[:0], uint32(family))
-	u.writeBuffer = append(u.writeBuffer, packet...)
-	n, err := u.file.Write(u.writeBuffer)
-	return max(0, n-familySize), err
-}
-
-func (u *utun) Close() error { return u.file.Close() }
-
-// loopback returns packets for the device's own address to the system. Linux never lets them
-// out, but macOS sends them into the tunnel like all others.
-type loopback struct {
-	io.ReadWriteCloser
-	own netip.Addr
-}
-
-func (l loopback) Read(b []byte) (int, error) {
+func (q *queue) read(add func(size int) []byte) error {
 	for {
-		n, err := l.ReadWriteCloser.Read(b)
+		n, err := q.file.Read(q.readBuffer[:])
 		if err != nil {
-			return 0, err
+			return err
 		}
-		if header, err := packet.Parse(b[:n]); err != nil || header.Destination != l.own {
-			return n, nil
+		data := q.readBuffer[min(familySize, n):n]
+		if header, err := packet.Parse(data); err != nil || header.Destination != q.own {
+			copy(add(len(data)), data)
+			return nil
 		}
-		if _, err := l.Write(b[:n]); err != nil {
-			return 0, err
+		if err := q.write([][]byte{data}); err != nil {
+			return err
 		}
 	}
+}
+
+func (q *queue) write(packets [][]byte) error {
+	q.writeMu.Lock()
+	defer q.writeMu.Unlock()
+	var problems []error
+	for _, packet := range packets {
+		family := unix.AF_INET
+		if len(packet) > 0 && packet[0]>>4 == 6 {
+			family = unix.AF_INET6
+		}
+		q.writeBuffer = binary.BigEndian.AppendUint32(q.writeBuffer[:0], uint32(family))
+		q.writeBuffer = append(q.writeBuffer, packet...)
+		if _, err := q.file.Write(q.writeBuffer); err != nil {
+			problems = append(problems, err)
+		}
+	}
+	return errors.Join(problems...)
 }

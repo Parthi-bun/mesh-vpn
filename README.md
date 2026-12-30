@@ -304,6 +304,7 @@ Open connections through the mesh don't survive this. At the end, the VPN is on,
 | `internal/wire`, `internal/packet` | Message and packet formats |
 | `internal/config` | The configuration file |
 | `internal/tun` | Virtual network interfaces |
+| `internal/segment` | Divides large TCP packets, and joins them again |
 | `internal/udp` | Sockets that send and receive many datagrams with one system call |
 | `internal/command` | Runs commands of the operating system |
 | `cmd/natprobe`, `internal/natprobe` | Recognises the kind of NAT that a machine is behind |

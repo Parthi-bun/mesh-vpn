@@ -29,6 +29,7 @@ readonly targets=(
 	probe:FuzzUnmarshal
 	relay:FuzzDecode
 	replay:FuzzAgainstReference
+	segment:FuzzJoin
 	stun:FuzzParse
 	wire:FuzzParse
 )

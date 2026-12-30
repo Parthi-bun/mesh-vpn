@@ -29,7 +29,12 @@ func Create(name string) (*Device, error) {
 	}
 	// os.NewFile registers the descriptor with the runtime's poller, which only
 	// works once the descriptor is attached to a device.
-	return &Device{name: name, packets: os.NewFile(uintptr(fd), clonePath)}, nil
+	file := os.NewFile(uintptr(fd), clonePath)
+	queue, err := newQueue(file)
+	if err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return &Device{name, queue}, nil
 }
 
 // attach turns fd into the packet side of a new interface.
@@ -38,10 +43,15 @@ func attach(fd int, name string) error {
 	if err != nil {
 		return fmt.Errorf("interface name %q: %w", name, err)
 	}
-	// IFF_NO_PI omits a four-byte prefix that would repeat the IP version.
-	request.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI)
+	// IFF_NO_PI omits a four-byte prefix that would repeat the IP version. IFF_VNET_HDR adds one that
+	// describes the work that is left to do.
+	request.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI | unix.IFF_VNET_HDR)
 	if err := unix.IoctlIfreq(fd, unix.TUNSETIFF, request); err != nil {
 		return fmt.Errorf("create interface %s: %w", name, err)
+	}
+	const work = unix.TUN_F_CSUM | unix.TUN_F_TSO4 | unix.TUN_F_TSO6
+	if err := unix.IoctlSetInt(fd, unix.TUNSETOFFLOAD, work); err != nil {
+		return fmt.Errorf("offer to divide packets for %s: %w", name, err)
 	}
 	return nil
 }

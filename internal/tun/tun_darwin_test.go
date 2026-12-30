@@ -35,7 +35,7 @@ func TestParseUnit(t *testing.T) {
 }
 
 // newPair returns a device, and the side of it that belongs to the kernel.
-func newPair(t *testing.T) (*utun, *os.File) {
+func newPair(t *testing.T) (*Device, *os.File) {
 	t.Helper()
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err != nil {
@@ -49,7 +49,7 @@ func newPair(t *testing.T) (*utun, *os.File) {
 		files[i] = os.NewFile(uintptr(fd), "socket")
 		t.Cleanup(func() { files[i].Close() })
 	}
-	return &utun{file: files[0]}, files[1]
+	return &Device{queue: &queue{file: files[0]}}, files[1]
 }
 
 // newPacket returns an IPv4 packet that contains nothing but a header.
@@ -67,7 +67,19 @@ var (
 	ipv6 = []byte{0, 0, 0, unix.AF_INET6}
 )
 
-func receive(t *testing.T, from interface{ Read([]byte) (int, error) }) []byte {
+// read returns the next packet that comes out of a device.
+func read(t *testing.T, from *Device) (packet []byte) {
+	t.Helper()
+	if err := from.Read(func(size int) []byte {
+		packet = make([]byte, size)
+		return packet
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return packet
+}
+
+func receive(t *testing.T, from *os.File) []byte {
 	t.Helper()
 	b := make([]byte, 100)
 	n, err := from.Read(b)
@@ -83,8 +95,8 @@ func TestAddressFamily(t *testing.T) {
 		{newPacket("10.90.0.2", "10.90.0.1"), ipv4},
 		{append([]byte{0x60}, make([]byte, 39)...), ipv6},
 	} {
-		if n, err := device.Write(test.packet); n != len(test.packet) || err != nil {
-			t.Fatalf("Write() = %d, %v", n, err)
+		if err := device.Write([][]byte{test.packet}); err != nil {
+			t.Fatal(err)
 		}
 		framed := append(bytes.Clone(test.family), test.packet...)
 		if got := receive(t, kernel); !bytes.Equal(got, framed) {
@@ -93,7 +105,7 @@ func TestAddressFamily(t *testing.T) {
 		if _, err := kernel.Write(framed); err != nil {
 			t.Fatal(err)
 		}
-		if got := receive(t, device); !bytes.Equal(got, test.packet) {
+		if got := read(t, device); !bytes.Equal(got, test.packet) {
 			t.Errorf("Read() returned %x, want %x", got, test.packet)
 		}
 	}
@@ -101,7 +113,7 @@ func TestAddressFamily(t *testing.T) {
 
 func TestLoopback(t *testing.T) {
 	device, kernel := newPair(t)
-	tunnel := loopback{device, netip.MustParseAddr("10.90.0.1")}
+	device.queue.own = netip.MustParseAddr("10.90.0.1")
 	toSelf := append(bytes.Clone(ipv4), newPacket("10.90.0.1", "10.90.0.1")...)
 	toOther := append(bytes.Clone(ipv4), newPacket("10.90.0.1", "10.90.0.2")...)
 	for _, packet := range [][]byte{toSelf, toOther} {
@@ -109,7 +121,7 @@ func TestLoopback(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := receive(t, tunnel); !bytes.Equal(got, toOther[familySize:]) {
+	if got := read(t, device); !bytes.Equal(got, toOther[familySize:]) {
 		t.Errorf("Read() returned %x, want the packet for the other member", got)
 	}
 	if got := receive(t, kernel); !bytes.Equal(got, toSelf) {
@@ -121,8 +133,7 @@ func TestCloseInterruptsRead(t *testing.T) {
 	device, _ := newPair(t)
 	result := make(chan error)
 	go func() {
-		_, err := device.Read(make([]byte, 100))
-		result <- err
+		result <- device.Read(func(size int) []byte { return make([]byte, size) })
 	}()
 	time.Sleep(10 * time.Millisecond) // Reading should have begun, but the test also passes if not.
 	if err := device.Close(); err != nil {
