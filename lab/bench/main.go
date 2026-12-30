@@ -37,6 +37,7 @@ func run(ctx context.Context, args []string, output io.Writer) (err error) {
 	}
 	rounds := flags.Int("rounds", 10, "`number` of times to repeat every measurement")
 	length := flags.Duration("time", 3*time.Second, "`duration` of each transfer, in whole seconds")
+	profile := flags.Bool("profile", false, "also measure what the CPUs spend their time on, with perf")
 	var vpns []vpn
 	flags.Func("vpn", "`name` of what to measure: none, kernel, wireguard-go=DIR, or any other name\n"+
 		"with the directory of a build of this VPN. Can be repeated", func(text string) error {
@@ -80,6 +81,9 @@ func run(ctx context.Context, args []string, output io.Writer) (err error) {
 
 	if err := connections[0].describe(ctx, output); err != nil {
 		return err
+	}
+	if *profile {
+		benchmarks = append(benchmarks, benchmark{"Profile", connection.profile})
 	}
 	for range *rounds {
 		for _, c := range connections {

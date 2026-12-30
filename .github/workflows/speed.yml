@@ -35,7 +35,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends \
-            ethtool iperf3 nftables wireguard-tools
+            ethtool iperf3 nftables wireguard-tools "linux-tools-$(uname -r)"
           sudo modprobe wireguard
       - name: Measure
         shell: bash # With this, the step fails if any part of a pipeline does.
@@ -43,5 +43,5 @@ jobs:
           COMMITS: ${{ inputs.commits }}
           ROUNDS: ${{ inputs.rounds }}
         run: |
-          sudo env "PATH=$PATH" "COMMITS=$COMMITS" lab/bench.sh -rounds "$ROUNDS" | tee output.txt
+          sudo env "PATH=$PATH" "COMMITS=$COMMITS" lab/bench.sh -profile -rounds "$ROUNDS" | tee output.txt
           { echo '```'; sed '1,/^$/d' output.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"

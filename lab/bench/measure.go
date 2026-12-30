@@ -25,12 +25,14 @@ type result struct {
 	unit  string
 }
 
-// benchmarks are the measurements. Each uses the connection for as long as it is told to, or for a
+// benchmark is something to measure. It uses the connection for as long as it is told to, or for a
 // fixed time if that is enough.
-var benchmarks = []struct {
+type benchmark struct {
 	name    string
 	measure func(connection, context.Context, time.Duration) ([]result, error)
-}{
+}
+
+var benchmarks = []benchmark{
 	{"Idle", connection.idle},
 	{"TCP", connection.tcp},
 	{"SmallPackets", connection.smallPackets},
@@ -156,12 +158,8 @@ func percentile(values []float64, percent int) float64 {
 
 // busy returns for how long the CPUs of both computers have been busy since they were started.
 func (c connection) busy(ctx context.Context) (time.Duration, error) {
-	machines := []*machine{c.client, c.server}
-	if c.client.host == "" {
-		machines = machines[:1] // Two namespaces share the CPUs.
-	}
 	var total time.Duration
-	for _, m := range machines {
+	for _, m := range c.computers() {
 		output, err := m.run(ctx, `cat /proc/stat`)
 		if err != nil {
 			return 0, err
@@ -173,6 +171,14 @@ func (c connection) busy(ctx context.Context) (time.Duration, error) {
 		total += busy
 	}
 	return total, nil
+}
+
+// computers returns a machine for each computer, since two namespaces share one.
+func (c connection) computers() []*machine {
+	if c.client.host == "" {
+		return []*machine{c.client}
+	}
+	return []*machine{c.client, c.server}
 }
 
 // readBusy adds up the time that all CPUs together have spent on anything, from the first line of

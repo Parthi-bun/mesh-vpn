@@ -2,9 +2,12 @@
 # Measures how fast this VPN is, next to the one in the Linux kernel and wireguard-go. That takes about
 # six minutes. docs/performance.md explains the results.
 #
-#   lab/bench.sh [-rounds N] [-time DURATION]     between two namespaces, as root on Linux
-#   lab/bench.sh ... root@CLIENT root@SERVER      between two other computers with Linux
-#   COMMITS="A B" lab/bench.sh ...                compares versions of this VPN with each other
+#   lab/bench.sh [OPTIONS]                            between two namespaces, as root on Linux
+#   lab/bench.sh [OPTIONS] root@CLIENT root@SERVER    between two other computers with Linux
+#   COMMITS="A B" lab/bench.sh ...                    compares versions of this VPN with each other
+#
+# The options are -rounds N, -time DURATION, and -profile, which also shows what the CPUs spend their
+# time on. The computers need iperf3, ethtool, nft and wg, and perf for the profile.
 #
 # On macOS: lab/vm.sh run lab/bench.sh
 set -euo pipefail

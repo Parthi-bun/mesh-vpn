@@ -9,6 +9,7 @@
 | `Idle` | Pings the other computer 200 times | How long an answer takes: the median, and what 99% of them don't exceed |
 | `TCP` | Sends as much as possible over one TCP connection for three seconds, and pings meanwhile | Throughput, the time that this takes on all CPUs of both computers, and the median of the pings |
 | `SmallPackets` | Sends more UDP packets of 160 bytes than the VPN can carry | How many arrive |
+| `Profile` | Sends as much as possible once more, while `perf` looks at every CPU 999 times a second | What the CPUs spend their time on, in milliseconds for each gigabit |
 
 The two computers are network namespaces on a single one, joined by a virtual cable. It only carries packets of up to 1500 bytes, like a real one. All VPNs use packets of up to 1420 bytes, and this one runs as a complete mesh, with its packet filter and post-quantum keys. The output has the format of Go's benchmarks, and [`benchstat`](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat) summarises it.
 

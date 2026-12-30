@@ -35,6 +35,21 @@ func TestReadBusy(t *testing.T) {
 	}
 }
 
+func TestPurposeOf(t *testing.T) {
+	for _, sample := range []struct{ thread, stack, want string }{
+		{"swapper", "default_idle_call\ndo_idle\ncpu_startup_entry", idle},
+		{"swapper", "chacha_4block_xor_neon\n__do_softirq\ndo_idle", "encryption"},
+		{"iperf3", "tun_net_xmit\ntcp_sendmsg", program},
+		{"meshd", "golang.org/x/crypto/chacha20.xorKeyStreamVX.abi0\nmeshvpn/internal/device.(*session).seal", "encryption"},
+		{"meshd", "__wake_up_sync_key\nudp_sendmsg\nnet.(*UDPConn).WriteMsgUDPAddrPort", "send"},
+		{"kworker/u8:1-wg-crypt", "wg_packet_encrypt_worker\nprocess_one_work", "rest"},
+	} {
+		if got := purposeOf(sample.thread, sample.stack); got != sample.want {
+			t.Errorf("purposeOf(%q, %q) = %q, want %q", sample.thread, sample.stack, got, sample.want)
+		}
+	}
+}
+
 func TestPercentile(t *testing.T) {
 	values := []float64{5, 1, 4, 2, 3}
 	for percent, want := range map[int]float64{1: 1, 20: 1, 21: 2, 50: 3, 99: 5, 100: 5} {
