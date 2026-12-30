@@ -9,6 +9,7 @@ A VPN written in Go that connects computers directly with each other, even if bo
 | Linux lab and CI | Done |
 | Nodes on Linux and macOS, both tested in CI | Done |
 | Connections that survive a move to another network, and names for all members | Done |
+| Several gigabits per second on Linux, [compared with other VPNs](docs/performance.md) | Done |
 | Unencrypted tunnel, to show the data path | Done |
 | WireGuard protocol, tested against the kernel's implementation and `wireguard-go` | Done |
 | NAT lab with seven kinds of internet access, and a probe that recognises them | Done |
@@ -53,6 +54,18 @@ Connections inside the mesh go on. The laptop's node notices the move at once, t
 | UDP blocked | relay | 274 ms | 333 ms | 343 ms | 350 ms |
 
 These are 25 moves of each kind, from the first of [six runs](https://github.com/Parthi-bun/mesh-vpn/actions/runs/52586403532) with 200 moves each. The longest pause in all six was 421 ms. For every change, CI repeats each of the moves 20 times, and fails if more than one of ten pauses is longer than 0.7 seconds. As above, a round trip between two nodes takes 40 ms. A real laptop also needs time to join the other network, and until then nobody can do anything. [Decision record 14](docs/decisions/0014-starting-over-after-a-move.md) explains what happens in which order, and what is different after a sleep. CI also sends a virtual laptop to sleep for 200 seconds while it writes to another member. After it has woken up, the next line arrives within about 0.25 seconds.
+
+## How fast is it?
+
+On Linux, a single TCP connection through this VPN is faster than one through `wireguard-go`, and on most processors also faster than one through the WireGuard in the kernel. That's the result of a test in which one computer plays both sides. Nobody has repeated it between two real ones yet. These are two of the six processors in the comparison, with four CPUs each:
+
+| | Intel Xeon Platinum 8573C | Arm Neoverse N2 |
+|---|---|---|
+| WireGuard in the Linux kernel | 2.4 Gbit/s | 4.4 Gbit/s |
+| `wireguard-go` | 4.8 Gbit/s | 3.8 Gbit/s |
+| This VPN | 6.2 Gbit/s | 4.4 Gbit/s |
+
+It started with about 1 Gbit/s. The biggest improvement was to have up to 45 packets share every system call and every trip through the network stack. Several goroutines encrypt at the same time, and still no packet can overtake another. [docs/performance.md](docs/performance.md) has the other processors, what each step brought, what didn't help, and where the time goes now.
 
 ## Development
 
