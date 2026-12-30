@@ -18,12 +18,22 @@ readonly source toolchain files
 
 # With these settings, everybody gets the same programs from the same commit. If another version of Go
 # is installed, it fetches the right one.
-GOTOOLCHAIN=$toolchain CGO_ENABLED=0 GOOS=${system/macos/darwin} GOARCH=$processor \
-	go build -C "$source" -trimpath -o "$files/mesh-vpn/" \
-	./cmd/meshctl ./cmd/meshd ./cmd/mesh-control ./cmd/natprobe
+export GOTOOLCHAIN=$toolchain CGO_ENABLED=0 GOOS=${system/macos/darwin} GOARCH=$processor
+readonly programs=(./cmd/meshctl ./cmd/meshd ./cmd/mesh-control ./cmd/natprobe)
+go build -C "$source" -trimpath -o "$files/mesh-vpn/" "${programs[@]}"
 cp "$source/deploy/install.sh" "$files/mesh-vpn/"
 if [ "$system" = linux ]; then
 	cp "$source"/deploy/*.service "$source/deploy/meshd.rules" "$files/mesh-vpn/"
 fi
+# Whoever passes these programs on also has to pass on the licences of the libraries in them.
+libraries=$(go list -C "$source" -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' "${programs[@]}" | sort -u)
+while read -r library directory; do
+	for file in "$directory"/LICENSE*; do
+		printf '=== %s: %s ===\n\n' "$library" "$(basename "$file")"
+		cat "$file"
+		echo
+	done
+done >"$files/mesh-vpn/LICENSES.txt" <<<"go $(go env GOROOT)
+$libraries"
 # These two settings leave out the attributes that macOS gives to files, which mean nothing elsewhere.
 COPYFILE_DISABLE=1 tar --no-xattrs -C "$files" -czf "$archive" mesh-vpn
