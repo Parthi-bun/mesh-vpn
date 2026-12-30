@@ -103,6 +103,7 @@ func (b *outgoing) write() {
 			first.peer.transmitSeries(b.memory[first.start:last.end], first.end-first.start, first.endpoint)
 		}
 	}
+	clear(b.messages) // As with incoming batches, sessions may have to be forgotten before the next one.
 }
 
 // isSeries reports whether the next datagram can be sent together with those before it. They need the

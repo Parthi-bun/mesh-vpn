@@ -231,6 +231,20 @@ func TestMembers(t *testing.T) {
 	phone.mustPing(t, web)
 }
 
+// TestLargePings has every ping and its answer travel in 35 fragments. The filter only lets the later ones
+// pass after the first, so they mustn't overtake it inside the tunnel.
+func TestLargePings(t *testing.T) {
+	h := newHeadquarters(t)
+	h.setPolicy(t, allowPing)
+	laptop, web := h.join(t, "laptop"), h.join(t, "web")
+	laptop.mustPing(t, web)
+	laptop.mustConnectDirectly(t, web, 10*time.Second)
+	out := laptop.Run(t, "ping", "-n", "-c", "100", "-i", "0.02", "-W", "2", "-s", "48000", web.ip.String())
+	if !strings.Contains(out, " 0% packet loss") {
+		t.Errorf("large pings were lost:\n%s", out)
+	}
+}
+
 // TestNeighbour has a computer on the same network, but not in the mesh, talk to a member's
 // address in the mesh. Its packets don't pass through the tunnel.
 func TestNeighbour(t *testing.T) {

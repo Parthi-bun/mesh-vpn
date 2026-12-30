@@ -61,7 +61,7 @@ func (b *incoming) read() (isLarge bool, err error) {
 
 // process decrypts the datagrams where they are, and queues the handshake messages among them.
 func (b *incoming) process() {
-	b.messages, b.packets = b.messages[:0], b.packets[:0]
+	b.messages = b.messages[:0]
 	for datagram := range slices.Chunk(b.series, b.size) {
 		kind, err := wire.Classify(datagram)
 		switch {
@@ -71,18 +71,6 @@ func (b *incoming) process() {
 			b.open(datagram)
 		default:
 			b.device.queueHandshake(handshakeMessage{kind: kind, datagram: bytes.Clone(datagram), source: b.source})
-		}
-	}
-	now := time.Now()
-	sameSession := func(run []incomingMessage, next incomingMessage) bool { return next.session == run[0].session }
-	for messages := range runs(b.messages, sameSession) {
-		s := messages[0].session
-		for _, m := range s.peer.receivedTransport(s, b.source, messages) {
-			if s.control {
-				b.device.queueControl(m, b.source)
-			} else if packet := b.device.unwrap(m.content, s.peer, now); packet != nil {
-				b.packets = append(b.packets, packet)
-			}
 		}
 	}
 }
@@ -138,8 +126,24 @@ func (d *Device) unwrap(content []byte, p *peer, now time.Time) []byte {
 	return packet
 }
 
-// write passes the packets on to the operating system.
+// write passes the packets on to the operating system. It also does everything before that for which the
+// order counts. The filter, for example, only recognises the fragments of a large packet if it has seen
+// the first one.
 func (b *incoming) write() {
+	b.packets = b.packets[:0]
+	now := time.Now()
+	sameSession := func(run []incomingMessage, next incomingMessage) bool { return next.session == run[0].session }
+	for messages := range runs(b.messages, sameSession) {
+		s := messages[0].session
+		for _, m := range s.peer.receivedTransport(s, b.source, messages) {
+			if s.control {
+				b.device.queueControl(m, b.source)
+			} else if packet := b.device.unwrap(m.content, s.peer, now); packet != nil {
+				b.packets = append(b.packets, packet)
+			}
+		}
+	}
+	clear(b.messages) // Nobody knows when the next batch comes. Until then, sessions may have to be forgotten.
 	if len(b.packets) == 0 {
 		return
 	}

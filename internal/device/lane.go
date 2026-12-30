@@ -15,8 +15,10 @@ type batch interface {
 	// read replaces the packets with new ones, as soon as there are any. It reports whether they will keep
 	// this goroutine busy for longer than it takes to wake up another.
 	read() (isLarge bool, err error)
-	// process does everything that may happen at the same time as for other batches.
+	// process does what may happen at the same time as for other batches, and also before it happens for
+	// earlier ones.
 	process()
+	// write does the rest. Batches are written in the order in which they were read.
 	write()
 }
 

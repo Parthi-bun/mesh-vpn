@@ -5,11 +5,15 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+	"weak"
 
 	"meshvpn/internal/noise"
+	"meshvpn/internal/pq"
 	"meshvpn/internal/wire"
 )
 
@@ -144,6 +148,7 @@ type loopConn struct {
 	Conn
 	series []byte
 	size   int
+	source netip.AddrPort
 }
 
 func (c *loopConn) Send(series []byte, size int, _ netip.AddrPort) error {
@@ -152,7 +157,7 @@ func (c *loopConn) Send(series []byte, size int, _ netip.AddrPort) error {
 }
 
 func (c *loopConn) Receive(buffer []byte) (n, size int, source netip.AddrPort, err error) {
-	return copy(buffer, c.series), c.size, netip.MustParseAddrPort("192.0.2.1:1000"), nil
+	return copy(buffer, c.series), c.size, c.source, nil
 }
 
 // loadedTUN always has the same packets for the tunnel, and counts those that come out of it.
@@ -161,6 +166,9 @@ type loadedTUN struct {
 	packets [][]byte
 	arrived int
 }
+
+// load has the TUN device deliver a packet many times.
+func (t *loadedTUN) load(packet []byte) { t.packets = slices.Repeat([][]byte{packet}, packetsAtOnce) }
 
 func (t *loadedTUN) Read(add func(size int) []byte) error {
 	for _, packet := range t.packets {
@@ -179,10 +187,9 @@ func newBusyPair(tb testing.TB) (*outgoing, *incoming) {
 	tb.Helper()
 	keys := []noise.PrivateKey{noise.GeneratePrivateKey(), noise.GeneratePrivateKey()}
 	addresses := []netip.Addr{netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("10.0.0.2")}
-	conn, tun := new(loopConn), new(loadedTUN)
-	for range packetsAtOnce {
-		tun.packets = append(tun.packets, newPacket(addresses[0], addresses[1], strings.Repeat("x", testMTU-20)))
-	}
+	outside := netip.MustParseAddrPort("192.0.2.1:1000")
+	conn, tun := &loopConn{source: outside}, new(loadedTUN)
+	tun.load(newPacket(addresses[0], addresses[1], strings.Repeat("x", testMTU-20)))
 	var devices []*Device
 	for i, key := range keys {
 		peer, err := noise.NewIdentity(keys[1-i])
@@ -192,7 +199,7 @@ func newBusyPair(tb testing.TB) (*outgoing, *incoming) {
 		device, err := New(Config{PrivateKey: key, MTU: testMTU, Peers: []PeerConfig{{
 			PublicKey:  peer.PublicKey(),
 			AllowedIPs: []netip.Prefix{netip.PrefixFrom(addresses[1-i], 32)},
-			Endpoint:   netip.MustParseAddrPort("192.0.2.1:1000"),
+			Endpoint:   outside,
 		}}}, tun, conn, slog.New(slog.DiscardHandler))
 		if err != nil {
 			tb.Fatal(err)
@@ -214,6 +221,98 @@ func carry(tb testing.TB, b batch) {
 	}
 	b.process()
 	b.write()
+}
+
+// listFilter accepts all packets, and remembers how the ones that arrive end.
+type listFilter struct{ incoming []byte }
+
+func (f *listFilter) Outgoing(noise.PublicKey, []byte, time.Time) bool { return true }
+
+func (f *listFilter) Incoming(_ noise.PublicKey, packet []byte, _ time.Time) bool {
+	f.incoming = append(f.incoming, packet[len(packet)-1])
+	return true
+}
+
+// TestLaterBatchIsReadyFirst has the second of two batches decrypted before the first one. The filter
+// has to see the packets in the order in which they have arrived nevertheless: of a packet in several
+// fragments, only the first one shows what it is. The peer also remains where it was last.
+func TestLaterBatchIsReadyFirst(t *testing.T) {
+	out, first := newBusyPair(t)
+	second := &incoming{device: first.device}
+	conn, tun, filter := first.device.conn.(*loopConn), out.device.tun.(*loadedTUN), new(listFilter)
+	first.device.filter = filter
+
+	read := func(b *incoming, content string) {
+		tun.load(newPacket(netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("10.0.0.2"), content))
+		carry(t, out)
+		if _, err := b.read(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read(first, strings.Repeat("1", 1000))
+	conn.source = netip.MustParseAddrPort("198.51.100.1:1000") // The peer is in another network now.
+	read(second, strings.Repeat("2", 1000))
+	second.process()
+	first.process()
+	first.write()
+	second.write()
+
+	want := strings.Repeat("1", packetsAtOnce) + strings.Repeat("2", packetsAtOnce)
+	if got := string(filter.incoming); got != want {
+		t.Errorf("the filter has seen packets from the batches %s", got)
+	}
+	if got := first.device.Peers()[0].Endpoint; got != conn.source {
+		t.Errorf("the peer is at %v, although the last message came from %v", got, conn.source)
+	}
+}
+
+// TestWaitingBatchesHaveNoKeys checks that goroutines without anything to do don't keep a session that
+// nothing else needs any more.
+func TestWaitingBatchesHaveNoKeys(t *testing.T) {
+	out, in := newBusyPair(t)
+	carry(t, out)
+	carry(t, in)
+	for name, device := range map[string]*Device{"sender": out.device, "receiver": in.device} {
+		for _, p := range device.peers.Load().byKey {
+			s := weak.Make(p.keys.current)
+			p.stop()
+			runtime.GC()
+			if s.Value() != nil {
+				t.Errorf("the %s still has the session", name)
+			}
+		}
+	}
+	runtime.KeepAlive(out)
+	runtime.KeepAlive(in)
+}
+
+// TestQueuedMessagesStayTheSame checks that the next batch doesn't overwrite messages that wait for the
+// goroutine that does handshakes.
+func TestQueuedMessagesStayTheSame(t *testing.T) {
+	_, in := newBusyPair(t)
+	conn := in.device.conn.(*loopConn)
+	conn.series = make([]byte, wire.InitiationSize)
+	conn.series[0], conn.size = byte(wire.TypeInitiation), len(conn.series)
+	receive := func(content byte) {
+		conn.series[wire.InitiationSize-1] = content
+		if _, err := in.read(); err != nil {
+			t.Fatal(err)
+		}
+		in.process()
+		in.write()
+	}
+	receive(1)
+	receive(2)
+	offer := incomingMessage{content: make([]byte, pq.OfferSize)}
+	in.device.queueControl(offer, conn.source)
+	offer.content[pq.OfferSize-1] = 3
+
+	for _, want := range []byte{1, 2, 0} {
+		message := (<-in.device.handshakes).datagram
+		if got := message[len(message)-1]; got != want {
+			t.Errorf("a waiting message ends in %d instead of %d", got, want)
+		}
+	}
 }
 
 // TestPacketsNeedNoAllocations keeps the garbage collector out of the way of the packets.
