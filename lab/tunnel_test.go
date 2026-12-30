@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"meshvpn/lab/netlab"
+	"github.com/Parthi-bun/mesh-vpn/lab/netlab"
 )
 
 // The WireGuard implementations under test.

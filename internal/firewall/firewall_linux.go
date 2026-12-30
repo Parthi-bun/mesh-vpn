@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"meshvpn/internal/command"
+	"github.com/Parthi-bun/mesh-vpn/internal/command"
 )
 
 // refreshInterval is how often the rules are put in place again. The system's own firewall

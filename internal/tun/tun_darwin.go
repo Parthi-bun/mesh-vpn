@@ -16,8 +16,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"meshvpn/internal/command"
-	"meshvpn/internal/packet"
+	"github.com/Parthi-bun/mesh-vpn/internal/command"
+	"github.com/Parthi-bun/mesh-vpn/internal/packet"
 )
 
 // DefaultName leaves the number to the system, since other programs have such devices too.

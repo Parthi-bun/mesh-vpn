@@ -3,9 +3,9 @@ package device
 import (
 	"net/netip"
 
-	"meshvpn/internal/noise"
-	"meshvpn/internal/pq"
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/pq"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 // An upgrade uses two ordinary WireGuard handshakes. The first session carries

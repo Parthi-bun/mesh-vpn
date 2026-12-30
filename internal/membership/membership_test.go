@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"meshvpn/internal/noise"
-	"meshvpn/internal/signed"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/signed"
 )
 
 var admin = signed.GenerateKey()

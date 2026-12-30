@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"meshvpn/internal/segment"
+	"github.com/Parthi-bun/mesh-vpn/internal/segment"
 )
 
 // newPair returns a device, and the side of it that belongs to the kernel.

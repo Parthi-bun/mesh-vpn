@@ -9,9 +9,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"meshvpn/internal/noise"
-	"meshvpn/internal/stun"
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/stun"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 func newIdentity(t *testing.T) *noise.Identity {

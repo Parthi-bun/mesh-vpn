@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"meshvpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
 )
 
 var laptop, phone, web = noise.PublicKey{1}, noise.PublicKey{2}, noise.PublicKey{3}

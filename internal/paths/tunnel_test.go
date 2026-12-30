@@ -12,9 +12,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"meshvpn/internal/device"
-	"meshvpn/internal/noise"
-	"meshvpn/internal/probe"
+	"github.com/Parthi-bun/mesh-vpn/internal/device"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/probe"
 )
 
 // These tests put the real tunnel on top of the paths.

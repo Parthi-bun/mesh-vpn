@@ -5,8 +5,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"meshvpn/internal/pq"
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/pq"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 // The responder loses its state after sending the KEM answer. Its response to

@@ -26,10 +26,10 @@ import (
 	"testing"
 	"time"
 
-	"meshvpn/internal/control"
-	"meshvpn/internal/device"
-	"meshvpn/internal/names"
-	"meshvpn/internal/node"
+	"github.com/Parthi-bun/mesh-vpn/internal/control"
+	"github.com/Parthi-bun/mesh-vpn/internal/device"
+	"github.com/Parthi-bun/mesh-vpn/internal/names"
+	"github.com/Parthi-bun/mesh-vpn/internal/node"
 )
 
 var programs = flag.String("programs", "", "`directory` with the programs to test")

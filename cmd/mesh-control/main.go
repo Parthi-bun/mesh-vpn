@@ -23,12 +23,12 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"meshvpn/internal/control"
-	"meshvpn/internal/coordinator"
-	"meshvpn/internal/metrics"
-	"meshvpn/internal/signed"
-	"meshvpn/internal/stun"
-	"meshvpn/internal/version"
+	"github.com/Parthi-bun/mesh-vpn/internal/control"
+	"github.com/Parthi-bun/mesh-vpn/internal/coordinator"
+	"github.com/Parthi-bun/mesh-vpn/internal/metrics"
+	"github.com/Parthi-bun/mesh-vpn/internal/signed"
+	"github.com/Parthi-bun/mesh-vpn/internal/stun"
+	"github.com/Parthi-bun/mesh-vpn/internal/version"
 )
 
 func main() {

@@ -19,7 +19,7 @@ import (
 	"sync"
 	"syscall"
 
-	"meshvpn/internal/tun"
+	"github.com/Parthi-bun/mesh-vpn/internal/tun"
 )
 
 const (

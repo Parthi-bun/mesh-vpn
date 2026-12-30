@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"meshvpn/internal/device"
-	"meshvpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/device"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
 )
 
 // Base64 for a key that starts with the given byte and is otherwise zero.

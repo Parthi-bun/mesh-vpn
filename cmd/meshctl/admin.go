@@ -10,10 +10,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"meshvpn/internal/admin"
-	"meshvpn/internal/control"
-	"meshvpn/internal/policy"
-	"meshvpn/internal/signed"
+	"github.com/Parthi-bun/mesh-vpn/internal/admin"
+	"github.com/Parthi-bun/mesh-vpn/internal/control"
+	"github.com/Parthi-bun/mesh-vpn/internal/policy"
+	"github.com/Parthi-bun/mesh-vpn/internal/signed"
 )
 
 func fileFlag(flags *flag.FlagSet) *string {

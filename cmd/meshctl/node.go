@@ -18,9 +18,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"meshvpn/internal/control"
-	"meshvpn/internal/node"
-	"meshvpn/internal/tun"
+	"github.com/Parthi-bun/mesh-vpn/internal/control"
+	"github.com/Parthi-bun/mesh-vpn/internal/node"
+	"github.com/Parthi-bun/mesh-vpn/internal/tun"
 )
 
 const (

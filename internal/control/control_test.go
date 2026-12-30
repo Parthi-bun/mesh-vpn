@@ -15,8 +15,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"meshvpn/internal/membership"
-	"meshvpn/internal/signed"
+	"github.com/Parthi-bun/mesh-vpn/internal/membership"
+	"github.com/Parthi-bun/mesh-vpn/internal/signed"
 )
 
 func TestAddresses(t *testing.T) {

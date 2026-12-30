@@ -14,7 +14,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"meshvpn/internal/stun"
+	"github.com/Parthi-bun/mesh-vpn/internal/stun"
 )
 
 func main() {

@@ -21,7 +21,7 @@ import (
 	"crypto/rand"
 	"fmt"
 
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 // SessionKeys are the result of a handshake: one key for each direction.

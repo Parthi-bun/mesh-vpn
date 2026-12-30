@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"meshvpn/internal/stun"
+	"github.com/Parthi-bun/mesh-vpn/internal/stun"
 )
 
 func TestKind(t *testing.T) {

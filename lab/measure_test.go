@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"meshvpn/lab/netlab"
+	"github.com/Parthi-bun/mesh-vpn/lab/netlab"
 )
 
 // TestMeasure uses "meshctl measure", which is meant for real networks, where the right answer is

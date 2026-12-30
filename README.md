@@ -256,7 +256,7 @@ sudo ifconfig utun7 inet 10.0.0.1/24 10.0.0.1
 sudo route -n add -inet 10.0.0.0/24 -interface utun7
 ```
 
-The other side can run `meshd` or any other WireGuard implementation. To inspect a standalone tunnel, add `-status-dir /run/meshvpn/mesh0` when starting `meshd` and run `sudo bin/meshctl status -state /run/meshvpn/mesh0`. This optional, private socket is read-only. A configured static preshared key still shows `no` because this mode doesn't run the ML-KEM exchange.
+The other side can run `meshd` or any other WireGuard implementation. To inspect a standalone tunnel, add `-status-dir /run/mesh0` when starting `meshd` and run `sudo bin/meshctl status -state /run/mesh0`. This optional, private socket is read-only. A configured static preshared key still shows `no` because this mode doesn't run the ML-KEM exchange.
 
 ### What kind of NAT am I behind?
 

@@ -6,8 +6,8 @@ import (
 	"crypto/sha256"
 	"testing"
 
-	"meshvpn/internal/noise"
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 var binding = Binding{Initiator: noise.PublicKey{1}, Responder: noise.PublicKey{2}, Transcript: [32]byte{3}}

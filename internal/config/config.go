@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"meshvpn/internal/device"
-	"meshvpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/device"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
 )
 
 const (

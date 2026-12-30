@@ -22,14 +22,14 @@ import (
 	"testing/synctest"
 	"time"
 
-	"meshvpn/internal/control"
-	"meshvpn/internal/coordinator"
-	"meshvpn/internal/device"
-	"meshvpn/internal/jsonfile"
-	"meshvpn/internal/membership"
-	"meshvpn/internal/noise"
-	"meshvpn/internal/policy"
-	"meshvpn/internal/signed"
+	"github.com/Parthi-bun/mesh-vpn/internal/control"
+	"github.com/Parthi-bun/mesh-vpn/internal/coordinator"
+	"github.com/Parthi-bun/mesh-vpn/internal/device"
+	"github.com/Parthi-bun/mesh-vpn/internal/jsonfile"
+	"github.com/Parthi-bun/mesh-vpn/internal/membership"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/policy"
+	"github.com/Parthi-bun/mesh-vpn/internal/signed"
 )
 
 // patience is how long tests wait for something that should happen, and calm how long they

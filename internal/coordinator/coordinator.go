@@ -19,12 +19,12 @@ import (
 	"sync"
 	"time"
 
-	"meshvpn/internal/control"
-	"meshvpn/internal/membership"
-	"meshvpn/internal/pace"
-	"meshvpn/internal/policy"
-	"meshvpn/internal/relay"
-	"meshvpn/internal/signed"
+	"github.com/Parthi-bun/mesh-vpn/internal/control"
+	"github.com/Parthi-bun/mesh-vpn/internal/membership"
+	"github.com/Parthi-bun/mesh-vpn/internal/pace"
+	"github.com/Parthi-bun/mesh-vpn/internal/policy"
+	"github.com/Parthi-bun/mesh-vpn/internal/relay"
+	"github.com/Parthi-bun/mesh-vpn/internal/signed"
 )
 
 const (

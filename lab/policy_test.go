@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"meshvpn/lab/netlab"
+	"github.com/Parthi-bun/mesh-vpn/lab/netlab"
 )
 
 // expectLoss pings from a source address and requires that no reply arrives.

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"meshvpn/internal/jsonfile"
+	"github.com/Parthi-bun/mesh-vpn/internal/jsonfile"
 )
 
 // TestPowerFailure writes a file and then looks at what is really on the disk, as if the power had

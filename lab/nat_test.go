@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"meshvpn/lab/netlab"
+	"github.com/Parthi-bun/mesh-vpn/lab/netlab"
 )
 
 // behaviour describes a NAT in the terms of RFC 4787.

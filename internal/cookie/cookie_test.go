@@ -7,8 +7,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"meshvpn/internal/noise"
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 var (

@@ -1,7 +1,7 @@
 package node
 
 import (
-	"meshvpn/internal/metrics"
+	"github.com/Parthi-bun/mesh-vpn/internal/metrics"
 )
 
 // Metrics returns the numbers in a status for Prometheus. A standalone tunnel has fewer of them.

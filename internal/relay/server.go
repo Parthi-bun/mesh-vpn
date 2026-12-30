@@ -8,7 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"meshvpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
 )
 
 // Server passes datagrams on between the nodes that are connected to it.

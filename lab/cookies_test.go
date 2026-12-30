@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"meshvpn/lab/netlab"
+	"github.com/Parthi-bun/mesh-vpn/lab/netlab"
 )
 
 // TestCookiesUnderLoad floods a responder with handshakes until it demands proof of

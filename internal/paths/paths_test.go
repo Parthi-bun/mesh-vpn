@@ -13,12 +13,12 @@ import (
 	"testing/synctest"
 	"time"
 
-	"meshvpn/internal/device"
-	"meshvpn/internal/noise"
-	"meshvpn/internal/probe"
-	"meshvpn/internal/ratelimit"
-	"meshvpn/internal/relay"
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/device"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/probe"
+	"github.com/Parthi-bun/mesh-vpn/internal/ratelimit"
+	"github.com/Parthi-bun/mesh-vpn/internal/relay"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 // TestEveryPairOfNATs compares the results with docs/nat-matrix.md. A carrier-grade NAT is

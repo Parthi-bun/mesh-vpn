@@ -22,12 +22,12 @@ import (
 	"testing"
 	"time"
 
-	"meshvpn/internal/control"
-	"meshvpn/internal/membership"
-	"meshvpn/internal/noise"
-	"meshvpn/internal/policy"
-	"meshvpn/internal/relay"
-	"meshvpn/internal/signed"
+	"github.com/Parthi-bun/mesh-vpn/internal/control"
+	"github.com/Parthi-bun/mesh-vpn/internal/membership"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/policy"
+	"github.com/Parthi-bun/mesh-vpn/internal/relay"
+	"github.com/Parthi-bun/mesh-vpn/internal/signed"
 )
 
 // server is a running coordinator, and the means to use it.

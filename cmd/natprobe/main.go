@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"text/tabwriter"
 
-	"meshvpn/internal/natprobe"
+	"github.com/Parthi-bun/mesh-vpn/internal/natprobe"
 )
 
 func main() {

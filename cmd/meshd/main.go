@@ -27,16 +27,16 @@ import (
 	"strings"
 	"syscall"
 
-	"meshvpn/internal/config"
-	"meshvpn/internal/device"
-	"meshvpn/internal/firewall"
-	"meshvpn/internal/metrics"
-	"meshvpn/internal/names"
-	"meshvpn/internal/node"
-	"meshvpn/internal/tun"
-	"meshvpn/internal/udp"
-	"meshvpn/internal/version"
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/config"
+	"github.com/Parthi-bun/mesh-vpn/internal/device"
+	"github.com/Parthi-bun/mesh-vpn/internal/firewall"
+	"github.com/Parthi-bun/mesh-vpn/internal/metrics"
+	"github.com/Parthi-bun/mesh-vpn/internal/names"
+	"github.com/Parthi-bun/mesh-vpn/internal/node"
+	"github.com/Parthi-bun/mesh-vpn/internal/tun"
+	"github.com/Parthi-bun/mesh-vpn/internal/udp"
+	"github.com/Parthi-bun/mesh-vpn/internal/version"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 // defaultMTU leaves room on a 1500-byte link for the headers around an encrypted

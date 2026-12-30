@@ -13,8 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"meshvpn/internal/probe"
-	"meshvpn/internal/stun"
+	"github.com/Parthi-bun/mesh-vpn/internal/probe"
+	"github.com/Parthi-bun/mesh-vpn/internal/stun"
 )
 
 const (

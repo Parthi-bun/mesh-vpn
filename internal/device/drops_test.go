@@ -9,8 +9,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"meshvpn/internal/cookie"
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/cookie"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 // TestDrops loses packets and messages in many ways, and checks that each is counted where it belongs.

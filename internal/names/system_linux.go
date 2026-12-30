@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"os"
 
-	"meshvpn/internal/command"
+	"github.com/Parthi-bun/mesh-vpn/internal/command"
 )
 
 var errNamespace = errors.New("systemd-resolved doesn't belong to this network namespace")

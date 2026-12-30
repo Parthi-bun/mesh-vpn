@@ -4,7 +4,7 @@ import (
 	"container/list"
 	"time"
 
-	"meshvpn/internal/policy"
+	"github.com/Parthi-bun/mesh-vpn/internal/policy"
 )
 
 // flow is a conversation with a peer, seen from this node.

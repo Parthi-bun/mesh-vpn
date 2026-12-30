@@ -14,9 +14,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"meshvpn/internal/cookie"
-	"meshvpn/internal/noise"
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/cookie"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 // expect waits until nothing is happening and compares what a node has received.

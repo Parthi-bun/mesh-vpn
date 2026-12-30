@@ -17,8 +17,8 @@ import (
 	"os"
 	"time"
 
-	"meshvpn/internal/control"
-	"meshvpn/internal/jsonfile"
+	"github.com/Parthi-bun/mesh-vpn/internal/control"
+	"github.com/Parthi-bun/mesh-vpn/internal/jsonfile"
 )
 
 const (

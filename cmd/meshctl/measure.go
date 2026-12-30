@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"meshvpn/internal/measure"
-	"meshvpn/internal/natprobe"
-	"meshvpn/internal/node"
+	"github.com/Parthi-bun/mesh-vpn/internal/measure"
+	"github.com/Parthi-bun/mesh-vpn/internal/natprobe"
+	"github.com/Parthi-bun/mesh-vpn/internal/node"
 )
 
 // peerTimeout is how long to wait after a start until the relay and the other node are there.

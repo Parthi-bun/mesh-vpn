@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"meshvpn/internal/names"
+	"github.com/Parthi-bun/mesh-vpn/internal/names"
 )
 
 // TestForeignNames connects this computer to a second network that claims to be responsible for

@@ -9,7 +9,7 @@ import (
 	"net"
 	"net/url"
 
-	"meshvpn/internal/signed"
+	"github.com/Parthi-bun/mesh-vpn/internal/signed"
 )
 
 // scheme starts the text form of an address or a join key.

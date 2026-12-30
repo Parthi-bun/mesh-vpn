@@ -32,8 +32,8 @@ import (
 
 	"golang.org/x/crypto/chacha20poly1305"
 
-	"meshvpn/internal/noise"
-	"meshvpn/internal/replay"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/replay"
 )
 
 const (

@@ -7,10 +7,10 @@ import (
 	"slices"
 	"time"
 
-	"meshvpn/internal/packet"
-	"meshvpn/internal/pq"
-	"meshvpn/internal/udp"
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/packet"
+	"github.com/Parthi-bun/mesh-vpn/internal/pq"
+	"github.com/Parthi-bun/mesh-vpn/internal/udp"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 // incoming is a series of datagrams on their way from the network to the operating system.

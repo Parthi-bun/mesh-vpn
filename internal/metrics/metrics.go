@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"strings"
 
-	"meshvpn/internal/httpd"
+	"github.com/Parthi-bun/mesh-vpn/internal/httpd"
 )
 
 const path = "/metrics"

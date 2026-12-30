@@ -14,10 +14,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"meshvpn/internal/noise"
-	"meshvpn/internal/relay"
-	"meshvpn/internal/stun"
-	"meshvpn/internal/udp"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/relay"
+	"github.com/Parthi-bun/mesh-vpn/internal/stun"
+	"github.com/Parthi-bun/mesh-vpn/internal/udp"
 )
 
 // access is how a host is connected to the simulated internet. The lab has the same kinds,

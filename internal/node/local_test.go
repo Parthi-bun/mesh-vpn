@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"meshvpn/internal/device"
-	"meshvpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/device"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
 )
 
 func TestStandaloneStatus(t *testing.T) {

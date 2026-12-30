@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"strings"
 
-	"meshvpn/internal/membership"
-	"meshvpn/internal/signed"
+	"github.com/Parthi-bun/mesh-vpn/internal/membership"
+	"github.com/Parthi-bun/mesh-vpn/internal/signed"
 )
 
 const purpose = "policy v1"

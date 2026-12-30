@@ -1,8 +1,8 @@
 package coordinator
 
 import (
-	"meshvpn/internal/metrics"
-	"meshvpn/internal/version"
+	"github.com/Parthi-bun/mesh-vpn/internal/metrics"
+	"github.com/Parthi-bun/mesh-vpn/internal/version"
 )
 
 // Metrics returns numbers about the server for Prometheus.

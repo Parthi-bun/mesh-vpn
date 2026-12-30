@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"meshvpn/internal/cookie"
-	"meshvpn/internal/noise"
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/cookie"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 const (

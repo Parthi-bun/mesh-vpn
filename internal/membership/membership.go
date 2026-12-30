@@ -22,8 +22,8 @@ import (
 	"slices"
 	"time"
 
-	"meshvpn/internal/noise"
-	"meshvpn/internal/signed"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/signed"
 )
 
 // These say what a signature is for.

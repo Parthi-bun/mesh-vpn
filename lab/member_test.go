@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	meshnode "meshvpn/internal/node"
-	"meshvpn/lab/netlab"
+	meshnode "github.com/Parthi-bun/mesh-vpn/internal/node"
+	"github.com/Parthi-bun/mesh-vpn/lab/netlab"
 )
 
 // These tests use a mesh the way that people do: through its commands.

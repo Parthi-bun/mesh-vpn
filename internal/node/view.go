@@ -5,13 +5,13 @@ import (
 	"net/netip"
 	"slices"
 
-	"meshvpn/internal/control"
-	"meshvpn/internal/device"
-	"meshvpn/internal/filter"
-	"meshvpn/internal/membership"
-	"meshvpn/internal/noise"
-	"meshvpn/internal/policy"
-	"meshvpn/internal/signed"
+	"github.com/Parthi-bun/mesh-vpn/internal/control"
+	"github.com/Parthi-bun/mesh-vpn/internal/device"
+	"github.com/Parthi-bun/mesh-vpn/internal/filter"
+	"github.com/Parthi-bun/mesh-vpn/internal/membership"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/policy"
+	"github.com/Parthi-bun/mesh-vpn/internal/signed"
 )
 
 // view is what this node believes about its mesh. Who the members are and what they may do

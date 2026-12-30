@@ -33,10 +33,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"meshvpn/internal/allowedips"
-	"meshvpn/internal/noise"
-	"meshvpn/internal/packet"
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/allowedips"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/packet"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 const (

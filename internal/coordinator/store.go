@@ -13,9 +13,9 @@ import (
 
 	_ "modernc.org/sqlite" // Registers the driver.
 
-	"meshvpn/internal/membership"
-	"meshvpn/internal/noise"
-	"meshvpn/internal/signed"
+	"github.com/Parthi-bun/mesh-vpn/internal/membership"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/signed"
 )
 
 // schema creates the tables of a new database. Documents are stored as JSON, exactly as

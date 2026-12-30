@@ -4,7 +4,7 @@ import (
 	"encoding/binary"
 	"net/netip"
 
-	"meshvpn/internal/policy"
+	"github.com/Parthi-bun/mesh-vpn/internal/policy"
 )
 
 // Protocols that no rule can name, but that have ports in the same place as UDP.

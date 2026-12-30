@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"meshvpn/internal/natprobe"
-	"meshvpn/lab/netlab"
+	"github.com/Parthi-bun/mesh-vpn/internal/natprobe"
+	"github.com/Parthi-bun/mesh-vpn/lab/netlab"
 )
 
 // startSTUN runs a STUN server with two addresses and returns the first.

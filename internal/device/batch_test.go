@@ -12,9 +12,9 @@ import (
 	"time"
 	"weak"
 
-	"meshvpn/internal/noise"
-	"meshvpn/internal/pq"
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/pq"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 // sendsSinceLastCall returns how many series of datagrams the node has sent.

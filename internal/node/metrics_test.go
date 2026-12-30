@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"meshvpn/internal/metrics"
-	"meshvpn/internal/policy"
+	"github.com/Parthi-bun/mesh-vpn/internal/metrics"
+	"github.com/Parthi-bun/mesh-vpn/internal/policy"
 )
 
 func TestMetrics(t *testing.T) {

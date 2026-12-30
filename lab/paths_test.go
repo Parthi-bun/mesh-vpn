@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"meshvpn/internal/measure"
-	"meshvpn/lab/netlab"
+	"github.com/Parthi-bun/mesh-vpn/internal/measure"
+	"github.com/Parthi-bun/mesh-vpn/lab/netlab"
 )
 
 // These tests are about situations that the matrix of NATs doesn't cover.

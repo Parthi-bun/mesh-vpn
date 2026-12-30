@@ -11,7 +11,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"meshvpn/internal/version"
+	"github.com/Parthi-bun/mesh-vpn/internal/version"
 )
 
 const usage = `Usage: meshctl COMMAND

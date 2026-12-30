@@ -10,7 +10,7 @@ import (
 	"encoding/binary"
 	"errors"
 
-	"meshvpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
 )
 
 // Neither message starts with an IP version. The headers make both lengths

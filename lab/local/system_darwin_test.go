@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"meshvpn/internal/names"
+	"github.com/Parthi-bun/mesh-vpn/internal/names"
 )
 
 var pingOptions = []string{"-t", "2"} // Seconds.

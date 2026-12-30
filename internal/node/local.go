@@ -14,9 +14,9 @@ import (
 	"syscall"
 	"time"
 
-	"meshvpn/internal/device"
-	"meshvpn/internal/httpd"
-	"meshvpn/internal/version"
+	"github.com/Parthi-bun/mesh-vpn/internal/device"
+	"github.com/Parthi-bun/mesh-vpn/internal/httpd"
+	"github.com/Parthi-bun/mesh-vpn/internal/version"
 )
 
 // A running node can be asked for its status, or to stop, through a socket in its state

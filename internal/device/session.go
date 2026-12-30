@@ -10,9 +10,9 @@ import (
 
 	"golang.org/x/crypto/chacha20poly1305"
 
-	"meshvpn/internal/noise"
-	"meshvpn/internal/replay"
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/replay"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 // These limits are part of the protocol, so both sides rely on them.

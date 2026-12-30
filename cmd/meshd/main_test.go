@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"meshvpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
 )
 
 // TestWarningAboutAnOpenConfiguration reads files that more or fewer people have access to.

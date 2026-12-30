@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"meshvpn/internal/command"
+	"github.com/Parthi-bun/mesh-vpn/internal/command"
 )
 
 // routers leaves the work to traceroute, which belongs to the system. macOS only shows the

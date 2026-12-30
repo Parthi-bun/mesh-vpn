@@ -1,5 +1,4 @@
-// The module path is a placeholder until the project has its final name.
-module meshvpn
+module github.com/Parthi-bun/mesh-vpn
 
 go 1.26.0
 

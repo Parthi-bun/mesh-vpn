@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 
-	"meshvpn/internal/command"
+	"github.com/Parthi-bun/mesh-vpn/internal/command"
 )
 
 // pfctl controls pf, the firewall in the kernel of macOS.

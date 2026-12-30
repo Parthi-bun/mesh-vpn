@@ -15,11 +15,11 @@ import (
 	"slices"
 	"time"
 
-	"meshvpn/internal/control"
-	"meshvpn/internal/jsonfile"
-	"meshvpn/internal/membership"
-	"meshvpn/internal/policy"
-	"meshvpn/internal/signed"
+	"github.com/Parthi-bun/mesh-vpn/internal/control"
+	"github.com/Parthi-bun/mesh-vpn/internal/jsonfile"
+	"github.com/Parthi-bun/mesh-vpn/internal/membership"
+	"github.com/Parthi-bun/mesh-vpn/internal/policy"
+	"github.com/Parthi-bun/mesh-vpn/internal/signed"
 )
 
 // Admin is an administrator. All changes are stored in a file at once. Until Close is

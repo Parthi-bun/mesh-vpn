@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 const (

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"meshvpn/lab/netlab"
+	"github.com/Parthi-bun/mesh-vpn/lab/netlab"
 )
 
 // ping requires an answer through the tunnel.

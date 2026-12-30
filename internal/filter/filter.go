@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"meshvpn/internal/noise"
-	"meshvpn/internal/policy"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/policy"
 )
 
 const (

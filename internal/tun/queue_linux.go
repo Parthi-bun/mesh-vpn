@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"meshvpn/internal/segment"
+	"github.com/Parthi-bun/mesh-vpn/internal/segment"
 )
 
 // Linux treats the device like network hardware that can compute checksums and divide TCP packets. In

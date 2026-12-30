@@ -10,7 +10,7 @@ import (
 	"os"
 	"time"
 
-	"meshvpn/internal/stun"
+	"github.com/Parthi-bun/mesh-vpn/internal/stun"
 )
 
 // UDP loses packets, so silence means something only after several attempts. If the

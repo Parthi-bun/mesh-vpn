@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"meshvpn/internal/node"
+	"github.com/Parthi-bun/mesh-vpn/internal/node"
 )
 
 func TestPrintStatus(t *testing.T) {

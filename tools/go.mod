@@ -1,6 +1,6 @@
 // Pinned versions of the programs used for testing. They live in their own
 // module so that they never become dependencies of the VPN itself.
-module meshvpn/tools
+module github.com/Parthi-bun/mesh-vpn/tools
 
 go 1.26.0
 

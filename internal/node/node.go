@@ -22,17 +22,17 @@ import (
 	"sync/atomic"
 	"time"
 
-	"meshvpn/internal/control"
-	"meshvpn/internal/device"
-	"meshvpn/internal/filter"
-	"meshvpn/internal/jsonfile"
-	"meshvpn/internal/metrics"
-	"meshvpn/internal/netwatch"
-	"meshvpn/internal/noise"
-	"meshvpn/internal/pace"
-	"meshvpn/internal/paths"
-	"meshvpn/internal/udp"
-	"meshvpn/internal/version"
+	"github.com/Parthi-bun/mesh-vpn/internal/control"
+	"github.com/Parthi-bun/mesh-vpn/internal/device"
+	"github.com/Parthi-bun/mesh-vpn/internal/filter"
+	"github.com/Parthi-bun/mesh-vpn/internal/jsonfile"
+	"github.com/Parthi-bun/mesh-vpn/internal/metrics"
+	"github.com/Parthi-bun/mesh-vpn/internal/netwatch"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/pace"
+	"github.com/Parthi-bun/mesh-vpn/internal/paths"
+	"github.com/Parthi-bun/mesh-vpn/internal/udp"
+	"github.com/Parthi-bun/mesh-vpn/internal/version"
 )
 
 const (

@@ -29,11 +29,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"meshvpn/internal/device"
-	"meshvpn/internal/noise"
-	"meshvpn/internal/probe"
-	"meshvpn/internal/relay"
-	"meshvpn/internal/stun"
+	"github.com/Parthi-bun/mesh-vpn/internal/device"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/probe"
+	"github.com/Parthi-bun/mesh-vpn/internal/relay"
+	"github.com/Parthi-bun/mesh-vpn/internal/stun"
 )
 
 // standIns is where the peers' stand-in addresses are from. It is reserved for documentation

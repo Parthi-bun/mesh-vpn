@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"meshvpn/internal/jsonfile"
-	"meshvpn/internal/membership"
-	"meshvpn/internal/noise"
+	"github.com/Parthi-bun/mesh-vpn/internal/jsonfile"
+	"github.com/Parthi-bun/mesh-vpn/internal/membership"
+	"github.com/Parthi-bun/mesh-vpn/internal/noise"
 )
 
 func TestForgetPaths(t *testing.T) {

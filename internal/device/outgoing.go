@@ -5,8 +5,8 @@ import (
 	"net/netip"
 	"time"
 
-	"meshvpn/internal/packet"
-	"meshvpn/internal/wire"
+	"github.com/Parthi-bun/mesh-vpn/internal/packet"
+	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
 // outgoing is a batch of packets on their way from the operating system to the peers. Each of them
