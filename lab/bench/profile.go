@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -43,12 +44,21 @@ func (c connection) profile(ctx context.Context, length time.Duration) ([]result
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		transfer, transferErr = c.iperf(ctx, length+2*time.Second)
+		transfer, transferErr = c.iperf(ctx, length+4*time.Second)
 	}()
 	time.Sleep(time.Second) // The connection needs a moment to become fast.
-	samples, err := c.sample(ctx, length)
-	<-finished
+	err := c.record(ctx, length)
+	select {
+	case <-finished:
+		err = errors.Join(err, errors.New("perf has started so late that the transfer was over too soon"))
+	default:
+		<-finished
+	}
 	if err := errors.Join(err, transferErr); err != nil {
+		return nil, err
+	}
+	samples, err := c.samples(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -64,38 +74,40 @@ func (c connection) profile(ctx context.Context, length time.Duration) ([]result
 	return results, nil
 }
 
-// sample looks at every CPU many times a second, and counts for how many samples each purpose was the
-// reason.
-func (c connection) sample(ctx context.Context, length time.Duration) (map[string]int, error) {
-	type recording struct {
-		output string
-		err    error
-	}
-	recordings := make(chan recording)
-	machines := c.computers()
-	for _, m := range machines {
-		go func() {
-			output, err := m.run(ctx, `
-				perf record --all-cpus --event cpu-clock --freq "$1" --call-graph fp --output "$3/perf.data" \
-					-- sleep "$2" >/dev/null 2>&1
-				perf script --input "$3/perf.data" --fields comm,ip,sym 2>/dev/null
-				rm "$3/perf.data"`,
-				strconv.Itoa(samplesPerSecond), strconv.Itoa(int(length.Seconds())), m.files)
-			recordings <- recording{output, err}
-		}()
-	}
+// record has perf look at every CPU many times a second.
+func (c connection) record(ctx context.Context, length time.Duration) error {
+	_, err := c.onComputers(ctx, `
+		perf record --all-cpus --event cpu-clock --freq "$2" --call-graph fp --output "$1/perf.data" \
+			-- sleep "$3" >/dev/null`,
+		strconv.Itoa(samplesPerSecond), strconv.Itoa(int(length.Seconds())))
+	return err
+}
+
+// samples counts for how many samples of the last recording each purpose was the reason.
+func (c connection) samples(ctx context.Context) (map[string]int, error) {
+	outputs, err := c.onComputers(ctx, `perf script --input "$1/perf.data" --fields comm,ip,sym`)
 	counts := make(map[string]int)
-	var problems []error
-	for range machines {
-		r := <-recordings
-		problems = append(problems, r.err)
+	for _, output := range outputs {
 		// Every sample is the name of a thread, and a call stack with a line for each function.
-		for text := range strings.SplitSeq(r.output, "\n\n") {
+		for text := range strings.SplitSeq(output, "\n\n") {
 			thread, stack, _ := strings.Cut(strings.TrimSpace(text), "\n")
 			counts[purposeOf(strings.TrimSpace(thread), stack)]++
 		}
 	}
-	return counts, errors.Join(problems...)
+	return counts, err
+}
+
+// onComputers runs a script on all computers at the same time, and returns what it has printed there. $1
+// is the machine's directory for files, and the arguments come after that.
+func (c connection) onComputers(ctx context.Context, script string, args ...string) ([]string, error) {
+	machines := c.computers()
+	outputs, problems := make([]string, len(machines)), make([]error, len(machines))
+	var scripts sync.WaitGroup
+	for i, m := range machines {
+		scripts.Go(func() { outputs[i], problems[i] = m.run(ctx, script, append([]string{m.files}, args...)...) })
+	}
+	scripts.Wait()
+	return outputs, errors.Join(problems...)
 }
 
 // purposeOf returns the reason why a thread was busy.

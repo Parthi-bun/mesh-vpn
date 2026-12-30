@@ -94,6 +94,10 @@ func run(ctx context.Context, args []string, output io.Writer) (err error) {
 	}
 	if *profile {
 		benchmarks = append(benchmarks, benchmark{"Profile", connection.profile})
+		// The first time, perf takes much longer to start.
+		if err := connections[0].record(ctx, time.Second); err != nil {
+			return err
+		}
 	}
 	for range *rounds {
 		for _, c := range connections {
