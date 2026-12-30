@@ -122,6 +122,12 @@ The simulated NATs have tests of their own, and [lab/README.md](lab/README.md) s
 lab/vm.sh run go test -tags lab -count=1 -v -run 'NAT|CarrierGrade|UDPBlocked|External|FirstPackets|Crossing|Mapping|SameNetwork|Impair' ./lab
 ```
 
+To compare the speed with the kernel's WireGuard and `wireguard-go`, which takes six minutes ([results](docs/performance.md)):
+
+```bash
+lab/vm.sh run lab/bench.sh
+```
+
 Fuzz tests cover the parsers for untrusted input, the packet filter, and what nodes and server accept from each other. This runs all of them at once:
 
 ```bash

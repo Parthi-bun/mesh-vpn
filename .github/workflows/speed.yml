@@ -1,0 +1,47 @@
+# Measures how fast the VPN is, whenever somebody starts it by hand. GitHub's computers aren't
+# equally fast, so only numbers from the same job can be compared with each other.
+name: Speed
+
+on:
+  workflow_dispatch:
+    inputs:
+      commits:
+        description: Versions of this VPN to compare with each other, instead of with other VPNs
+      rounds:
+        description: How often to repeat every measurement
+        default: "10"
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: ${{ matrix.system }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # For older versions.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install network tools
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends \
+            ethtool iperf3 nftables wireguard-tools
+          sudo modprobe wireguard
+      - name: Measure
+        shell: bash # With this, the step fails if any part of a pipeline does.
+        env:
+          COMMITS: ${{ inputs.commits }}
+          ROUNDS: ${{ inputs.rounds }}
+        run: |
+          sudo env "PATH=$PATH" "COMMITS=$COMMITS" lab/bench.sh -rounds "$ROUNDS" | tee output.txt
+          { echo '```'; sed '1,/^$/d' output.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
