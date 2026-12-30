@@ -788,6 +788,33 @@ func TestCandidates(t *testing.T) {
 }
 
 // TestRelayedPing sends a ping the wrong way. It says nothing about where the peer is.
+func TestInOtherVPN(t *testing.T) {
+	ethernet := net.Interface{Name: "eth0", Flags: net.FlagUp | net.FlagBroadcast}
+	tunnel := net.Interface{Name: "wg0", Flags: net.FlagUp | net.FlagPointToPoint}
+	modem := net.Interface{Name: "ppp0", Flags: net.FlagUp | net.FlagPointToPoint}
+	zeroTier := net.Interface{Name: "ztabcdefgh", Flags: net.FlagUp | net.FlagBroadcast}
+	tests := []struct {
+		device  net.Interface
+		address string
+		want    bool
+	}{
+		{ethernet, "192.168.1.2", false},
+		{ethernet, "100.64.1.2", false}, // The network of an internet provider.
+		{ethernet, "fd00::2", false},
+		{tunnel, "10.0.0.2", true},
+		{tunnel, "100.64.1.2", true},
+		{tunnel, "fd00::2", true},
+		{modem, "203.0.113.2", false},
+		{modem, "2001:db8::2", false},
+		{zeroTier, "10.147.17.2", true},
+	}
+	for _, test := range tests {
+		if got := inOtherVPN(test.device, netip.MustParseAddr(test.address)); got != test.want {
+			t.Errorf("%s on %s: %t, want %t", test.address, test.device.Name, got, test.want)
+		}
+	}
+}
+
 func TestRelayedPing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := newInternet(t)

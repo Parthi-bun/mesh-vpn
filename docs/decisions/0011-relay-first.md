@@ -6,7 +6,7 @@ This happens in a layer of its own, `internal/paths`, below the WireGuard code. 
 
 **How a direct path is found**
 
-1. Each node learns its external address with a STUN request, sent from the same socket as the tunnel's packets. It adds the addresses of its network interfaces.
+1. Each node learns its external address with a STUN request, sent from the same socket as the tunnel's packets. It adds the addresses of its network interfaces, except for those of other VPNs.
 2. It sends this list to the peer through the relay, and gets the peer's list back.
 3. Both ping all addresses of the other, five times per second for five seconds. The first pings open the NATs on their own side, and later ones get through.
 4. If a ping arrives from an address that isn't on the list, that one is tried as well. This is how a symmetric NAT is reached, whose port nobody can know in advance.
@@ -43,5 +43,6 @@ This happens in a layer of its own, `internal/paths`, below the WireGuard code. 
 - Pings use different keys from the tunnel's packets, although both come from the same long-term key. They have no forward secrecy: someone who steals that key can read recorded pings and lists of addresses. Each has a number and is accepted only once, until the receiver restarts. A recorded one doesn't help to pretend that a peer is somewhere, because no path is used before the peer itself has answered a new ping there.
 - A member that has turned hostile can suggest any addresses, and others then ping them: up to 32 at a time, with about ten small packets per second each. Addresses that make no sense, such as the node's own or those inside the mesh, are ignored.
 - Many home networks use the same few addresses, so a laptop often looks for a peer at an address like `192.168.1.2` that belongs to nobody in its own network. Linux keeps such pings for up to three seconds, until it is sure, and counts them towards the buffer of the socket. A few peers with several addresses filled it, and then nothing could be sent to anyone. So on Linux, the buffer is twenty times as large as usual.
+- Two computers that can only reach each other through another VPN use the relay. A path through that VPN would work, but encrypt everything twice. And if both VPNs look for paths in the same way, they can end up inside each other, as [Tailscale and ZeroTier did](https://github.com/tailscale/tailscale/issues/1208). Before this rule, a trial with several VPNs between the same two namespaces had this one send its packets through `wireguard-go`.
 - Pings are small, so a path that is too narrow for full packets still looks fine. The tunnel's MTU of 1420 fits all common ones.
 - There is no port guessing against symmetric NATs, and no request to the router to open a port (UPnP, NAT-PMP). [Which nodes can connect directly?](../nat-matrix.md) explains what that costs.

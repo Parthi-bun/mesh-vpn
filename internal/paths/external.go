@@ -3,10 +3,12 @@ package paths
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -220,17 +222,43 @@ func (c *Conn) isOwn(address netip.AddrPort) bool {
 	return slices.Contains(c.own, address)
 }
 
-// systemAddresses returns the addresses of all network interfaces.
+// systemAddresses returns the addresses of all network interfaces, except those of other VPNs.
 func systemAddresses() ([]netip.Addr, error) {
-	addresses, err := net.InterfaceAddrs()
+	interfaces, err := net.Interfaces()
 	if err != nil {
 		return nil, err
 	}
 	var ips []netip.Addr
-	for _, address := range addresses {
-		if prefix, err := netip.ParsePrefix(address.String()); err == nil {
-			ips = append(ips, prefix.Addr().Unmap())
+	for _, i := range interfaces {
+		addresses, err := i.Addrs()
+		if err != nil {
+			return nil, fmt.Errorf("addresses of %s: %w", i.Name, err)
+		}
+		for _, address := range addresses {
+			prefix, err := netip.ParsePrefix(address.String())
+			if err != nil {
+				continue
+			}
+			if ip := prefix.Addr().Unmap(); !inOtherVPN(i, ip) {
+				ips = append(ips, ip)
+			}
 		}
 	}
 	return ips, nil
+}
+
+// sharedSpace is meant for the networks of internet providers, but VPNs use it as well.
+var sharedSpace = netip.MustParsePrefix("100.64.0.0/10")
+
+// inOtherVPN reports whether an address only exists inside another VPN. A path to it would lead through that
+// VPN, which encrypts everything a second time. If the other one looks for paths in the same way, each of the
+// two could even end up sending its packets through the other.
+//
+// The interface of a VPN is point-to-point. Those of some modems are too, but if other computers can reach
+// anything there, it is a public address.
+func inOtherVPN(i net.Interface, ip netip.Addr) bool {
+	if strings.HasPrefix(i.Name, "zt") {
+		return true // ZeroTier's look like Ethernet.
+	}
+	return i.Flags&net.FlagPointToPoint != 0 && (ip.IsPrivate() || sharedSpace.Contains(ip))
 }

@@ -245,6 +245,40 @@ func TestLargePings(t *testing.T) {
 	}
 }
 
+// TestOtherVPN connects two computers with the kernel's WireGuard, and blocks every other direct way between
+// them. Their mesh has to use the relay, because two VPNs that take any path could end up inside each other.
+func TestOtherVPN(t *testing.T) {
+	h := newHeadquarters(t)
+	h.setPolicy(t, allowPing)
+	computers := []*netlab.Host{h.internet.Host(t), h.internet.Host(t)}
+	var keys []string
+	for _, c := range computers {
+		keys = append(keys, strings.TrimSpace(c.Run(t, "wg", "genkey")))
+	}
+	for i, c := range computers {
+		peer := 1 - i
+		c.Run(t, "sh", "-e", "-c", `
+			ip link add other type wireguard
+			peer=$(echo "$2" | wg pubkey)
+			echo "$1" | wg set other listen-port 51820 private-key /dev/stdin \
+				peer "$peer" allowed-ips 10.9.0.0/24 endpoint "$3:51820"
+			ip address add "$4/24" dev other
+			ip link set other up
+			nft add table inet test
+			nft add chain inet test input "{ type filter hook input priority 0; }"
+			nft add rule inet test input ip saddr "$3" udp dport != 51820 drop`,
+			"sh", keys[i], keys[peer], computers[peer].IP.String(), fmt.Sprintf("10.9.0.%d", i+1))
+	}
+	computers[0].Run(t, "ping", "-n", "-c", "1", "-W", "2", "10.9.0.2")
+
+	laptop, web := h.joinFrom(t, computers[0], "laptop"), h.joinFrom(t, computers[1], "web")
+	laptop.mustPing(t, web)
+	time.Sleep(3 * time.Second) // Usually, a path is found in much less than one.
+	if direct := laptop.peer(t, web).Direct; direct.IsValid() {
+		t.Errorf("the mesh uses the other VPN, by way of %s", direct)
+	}
+}
+
 // TestNeighbour has a computer on the same network, but not in the mesh, talk to a member's
 // address in the mesh. Its packets don't pass through the tunnel.
 func TestNeighbour(t *testing.T) {
