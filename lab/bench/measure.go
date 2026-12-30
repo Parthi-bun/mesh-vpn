@@ -40,7 +40,7 @@ var benchmarks = []benchmark{
 
 // idle measures how long a packet takes to the server and back if there is nothing else to do.
 func (c connection) idle(ctx context.Context, _ time.Duration) ([]result, error) {
-	trips, err := c.ping(ctx, time.Second)
+	trips, err := c.ping(ctx, 2*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -79,15 +79,18 @@ func (c connection) tcp(ctx context.Context, length time.Duration) ([]result, er
 	}, nil
 }
 
-// smallPackets measures how many of the packets arrive if there are more than the VPN can carry.
-// Their size is typical for a phone call.
+// smallPackets measures how many packets arrive if the client sends as many as it can. If hardly any are
+// lost, the VPN could carry even more. Their size is typical for a phone call.
 func (c connection) smallPackets(ctx context.Context, length time.Duration) ([]result, error) {
 	report, err := c.iperf(ctx, length, "--udp", "--bitrate", "0", "--length", "160")
 	if err != nil {
 		return nil, err
 	}
 	sum := report.End.Sum
-	return []result{{(sum.Packets - sum.Lost) / sum.Seconds, "packets/s"}}, nil
+	return []result{
+		{(sum.Packets - sum.Lost) / sum.Seconds, "packets/s"},
+		{sum.Packets / sum.Seconds, "sent-packets/s"},
+	}, nil
 }
 
 // report is what iperf3 prints, as far as it is needed here.
@@ -121,7 +124,9 @@ func (c connection) iperf(ctx context.Context, length time.Duration, options ...
 	return r, nil
 }
 
-const pingInterval = 5 * time.Millisecond
+// pingInterval leaves ping enough time to sleep until the next packet. For less than about 10 ms, it keeps a
+// processor busy instead, and the VPNs would have to do without that.
+const pingInterval = 20 * time.Millisecond
 
 var pingAnswer = regexp.MustCompile(`time=([0-9.]+) ms`)
 
