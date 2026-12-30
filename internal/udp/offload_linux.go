@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sync"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -83,11 +85,47 @@ func (o *offload) atOnce(size int) int {
 
 // sendAtOnce sends either all datagrams of a series, or none.
 func (o *offload) sendAtOnce(conn *net.UDPConn, series []byte, size int, destination netip.AddrPort) error {
-	control := slices.Clone(o.control)
-	binary.NativeEndian.PutUint16(control[unix.CmsgLen(0):], uint16(size))
-	_, _, err := conn.WriteMsgUDPAddrPort(series, control, destination)
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return err
+	}
+	r := requests.Get().(*request)
+	defer requests.Put(r)
+	r.address = unix.RawSockaddrInet6{Family: unix.AF_INET6, Addr: destination.Addr().As16()}
+	binary.BigEndian.PutUint16((*[2]byte)(unsafe.Pointer(&r.address.Port))[:], destination.Port())
+	count := 0
+	for datagram := range slices.Chunk(series, size) {
+		r.parts[count].Base = &datagram[0]
+		r.parts[count].SetLen(len(datagram))
+		header := &r.messages[count].Hdr
+		header.Name = (*byte)(unsafe.Pointer(&r.address))
+		header.Namelen = unix.SizeofSockaddrInet6
+		header.Iov = &r.parts[count]
+		header.SetIovlen(1)
+		count++
+	}
+	err = raw.Write(func(fd uintptr) (done bool) {
+		for sent := 0; sent < count; {
+			n, _, number := unix.Syscall6(unix.SYS_SENDMMSG, fd,
+				uintptr(unsafe.Pointer(&r.messages[sent])), uintptr(count-sent), 0, 0, 0)
+			if number != 0 {
+				panic(number) // The results would be wrong if this fell back to something else.
+			}
+			sent += int(n)
+		}
+		return true
+	})
 	return err
 }
+
+// request is what a call of sendmmsg needs.
+type request struct {
+	address  unix.RawSockaddrInet6
+	parts    [maxAtOnce]unix.Iovec
+	messages [maxAtOnce]unix.Mmsghdr
+}
+
+var requests = sync.Pool{New: func() any { return new(request) }}
 
 func (o *offload) receiveAtOnce(conn *net.UDPConn, buffer []byte) (n, size int, source netip.AddrPort, err error) {
 	n, controlSize, _, source, err := conn.ReadMsgUDPAddrPort(buffer, o.received[:])
