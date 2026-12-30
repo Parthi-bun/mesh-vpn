@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 
 	"meshvpn/internal/noise"
 )
@@ -14,8 +15,33 @@ import (
 type Server struct {
 	log *slog.Logger
 
+	datagrams, bytes, unreachable, congested atomic.Uint64
+
 	mu    sync.RWMutex
 	links map[noise.PublicKey]connection
+}
+
+// Traffic says what a relay has done so far.
+type Traffic struct {
+	Nodes int // How many are connected now.
+	// Datagrams and Bytes count what has been passed on.
+	Datagrams, Bytes uint64
+	// Unreachable counts datagrams for nodes that weren't connected, and Congested those for
+	// nodes whose connection was too slow.
+	Unreachable, Congested uint64
+}
+
+// Traffic returns the current numbers.
+func (s *Server) Traffic() Traffic {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return Traffic{
+		Nodes:       len(s.links),
+		Datagrams:   s.datagrams.Load(),
+		Bytes:       s.bytes.Load(),
+		Unreachable: s.unreachable.Load(),
+		Congested:   s.congested.Load(),
+	}
 }
 
 type connection struct {
@@ -54,8 +80,16 @@ func (s *Server) Serve(ctx context.Context, node noise.PublicKey, stream io.Read
 		s.mu.RLock()
 		receiver, connected := s.links[destination]
 		s.mu.RUnlock()
-		if !connected || !receiver.Send(node, datagram) {
-			s.log.Debug("dropped datagram", "from", node, "to", destination, "connected", connected)
+		switch {
+		case !connected:
+			s.unreachable.Add(1)
+			s.log.Debug("dropped datagram", "from", node, "to", destination, "reason", "not connected")
+		case !receiver.Send(node, datagram):
+			s.congested.Add(1)
+			s.log.Debug("dropped datagram", "from", node, "to", destination, "reason", "connection is too slow")
+		default:
+			s.datagrams.Add(1)
+			s.bytes.Add(uint64(len(datagram)))
 		}
 	})
 }

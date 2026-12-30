@@ -33,7 +33,6 @@ const (
 var (
 	errSessionExpired = errors.New("session has expired")
 	errNotAuthentic   = errors.New("message is not authentic")
-	errReplayed       = errors.New("message is a replay or too old")
 )
 
 // session holds the keys that one handshake produced.

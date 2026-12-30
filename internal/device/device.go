@@ -134,6 +134,8 @@ type Device struct {
 	handshakes chan handshakeMessage
 	// timeAsleep is the function from the Config, or one that returns zero.
 	timeAsleep func() time.Duration
+	drops      drops
+
 	// asleep is what timeAsleep returned at the start, or when the device last started over. It
 	// is there because asking the system takes too long to do it for every packet.
 	asleep atomic.Int64
@@ -256,6 +258,9 @@ type PeerStatus struct {
 	PostQuantum bool
 	// LastHandshake is zero if there hasn't been one.
 	LastHandshake time.Time
+	// Handshakes is how many have led to a session, and Timeouts how many of this node's own have been
+	// given up without an answer.
+	Handshakes, Timeouts uint64
 	// Sent and Received count the bytes of encrypted packets.
 	Sent, Received uint64
 }

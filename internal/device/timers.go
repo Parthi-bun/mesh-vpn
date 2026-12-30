@@ -119,13 +119,19 @@ func (p *peer) delayPersistentKeepalive() {
 // Actions, run when a timer expires. The timer holds p.mu.
 
 func (p *peer) retryHandshake() {
+	if p.pending != nil || p.pq != nil && p.pq.out != nil {
+		p.timeouts++ // Otherwise, there has only been a delay before the first attempt.
+	}
 	if p.timers.handshakeAttempts > maxAttempts {
 		if p.pq != nil {
 			p.abandonPendingHandshake()
 		}
 		p.log.Info("handshake failed", "attempts", p.timers.handshakeAttempts)
 		p.timers.answerData.stop()
-		p.staged = nil
+		if len(p.staged) > 0 {
+			p.device.drop(p.log, noAnswer, len(p.staged))
+			p.staged = nil
+		}
 		if !p.timers.forgetKeys.pending() {
 			p.timers.forgetKeys.reset(forgetKeysAfter)
 		}

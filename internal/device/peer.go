@@ -45,8 +45,11 @@ type peer struct {
 	timers  timers
 
 	lastSession time.Time
-	received    uint64
-	sent        atomic.Uint64 // Not guarded by mu, because sending takes long.
+	// handshakes is how many have led to a session, and timeouts how many haven't been answered.
+	handshakes, timeouts uint64
+
+	received uint64
+	sent     atomic.Uint64 // Not guarded by mu, because sending takes long.
 
 	// pending is a handshake that this node started and that has no response yet.
 	pending *pendingHandshake
@@ -185,6 +188,8 @@ func (p *peer) status() PeerStatus {
 		PublicKey:     p.publicKey,
 		Endpoint:      p.endpoint,
 		LastHandshake: p.lastSession,
+		Handshakes:    p.handshakes,
+		Timeouts:      p.timeouts,
 		PostQuantum:   p.pq != nil && p.keys.current != nil && p.keys.current.canSend(),
 		Sent:          p.sent.Load(),
 		Received:      p.received,
@@ -200,7 +205,7 @@ func (p *peer) sendPackets(batch *outgoing, messages []outgoingMessage) {
 	}
 	defer p.mu.Unlock()
 	if !p.endpoint.IsValid() {
-		p.log.Debug("dropped outgoing packets", "reason", "endpoint isn't known yet")
+		p.device.drop(p.log, noEndpoint, len(messages))
 		return
 	}
 	s := p.keys.current
@@ -226,14 +231,14 @@ func (p *peer) receivedTransport(s *session, source netip.AddrPort, messages []i
 	}
 	defer p.mu.Unlock()
 	if s.age() >= rejectAfterTime {
-		p.log.Debug("dropped transport messages", "source", source, "reason", errSessionExpired)
+		p.device.drop(p.log, expired, len(messages), "source", source)
 		return nil
 	}
 	messages = slices.DeleteFunc(messages, func(m incomingMessage) bool {
 		if s.window.Accept(m.counter) {
 			return false
 		}
-		p.log.Debug("dropped transport message", "source", source, "reason", errReplayed)
+		p.device.drop(p.log, replayed, 1, "source", source)
 		return true
 	})
 	if len(messages) == 0 || s.control {
@@ -268,11 +273,11 @@ func (p *peer) receivedInitiation(handshake *noise.Responder, sender uint32, sou
 	}
 	defer p.mu.Unlock()
 	if !handshake.Timestamp.After(p.newestInitiation) {
-		p.log.Debug("dropped handshake initiation", "source", source, "reason", errReplayed)
+		p.device.drop(p.log, replayedHandshake, 1, "source", source)
 		return
 	}
 	if time.Since(p.lastInitiationReceived) < minInitiationInterval {
-		p.log.Debug("dropped handshake initiation", "source", source, "reason", "too soon after the last one")
+		p.device.drop(p.log, tooSoon, 1, "source", source)
 		return
 	}
 	p.newestInitiation = handshake.Timestamp
@@ -311,12 +316,12 @@ func (p *peer) receivedResponse(response *wire.Response, source netip.AddrPort) 
 	}
 	defer p.mu.Unlock()
 	if p.pending == nil || p.pending.index != response.Receiver {
-		p.log.Debug("dropped handshake response", "source", source, "reason", "no handshake is waiting for it")
+		p.device.drop(p.log, unexpected, 1, "source", source)
 		return
 	}
 	keys, err := p.pending.initiator.Finish(response)
 	if err != nil {
-		p.log.Debug("dropped handshake response", "source", source, "reason", err)
+		p.device.drop(p.log, invalidHandshake, 1, "source", source, "error", err)
 		return
 	}
 	s := newSession(p, keys, p.pending.index, response.Sender, true)
@@ -347,7 +352,7 @@ func (p *peer) receivedCookieReply(reply *wire.CookieReply) {
 	}
 	defer p.mu.Unlock()
 	if err := p.stamper.ReadReply(reply); err != nil {
-		p.log.Debug("dropped cookie reply", "reason", err)
+		p.device.drop(p.log, invalidHandshake, 1, "error", err)
 		return
 	}
 	// The next attempt will include the cookie. Trying again right away would only
@@ -415,6 +420,7 @@ func (p *peer) sessionEstablished(s *session) {
 		role = "initiator"
 	}
 	p.lastSession = time.Now()
+	p.handshakes++
 	details := []any{"role", role, "postQuantum", p.pq != nil}
 	if !p.device.fixedEndpoints {
 		details = append(details, "endpoint", p.endpoint)
@@ -427,6 +433,7 @@ func (p *peer) sessionEstablished(s *session) {
 // it drops the oldest, which is the least likely to still be wanted.
 func (p *peer) stage(packet []byte) {
 	if len(p.staged) == maxStagedPackets {
+		p.device.drop(p.log, tooManyWaiting, 1)
 		p.staged = p.staged[1:]
 	}
 	p.staged = append(p.staged, bytes.Clone(packet))
@@ -495,7 +502,7 @@ func (p *peer) transmitSeries(series []byte, size int, endpoint netip.AddrPort) 
 func (p *peer) write(series []byte, size int, endpoint netip.AddrPort) bool {
 	err := p.device.conn.Send(series, size, endpoint)
 	if err != nil {
-		p.log.Debug("datagrams not sent", "endpoint", endpoint, "error", err)
+		p.device.drop(p.log, notSent, (len(series)+size-1)/size, "endpoint", endpoint, "error", err)
 	}
 	return err == nil
 }

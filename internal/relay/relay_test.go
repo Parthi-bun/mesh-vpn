@@ -83,6 +83,10 @@ func TestRelay(t *testing.T) {
 			}
 		}
 		b.expect(t)
+		want := Traffic{Nodes: 3, Datagrams: 4, Bytes: uint64(len("one") + len(large) + len("two") + len("three")), Unreachable: 1}
+		if got := server.Traffic(); got != want {
+			t.Errorf("Traffic() = %+v, want %+v", got, want)
+		}
 	})
 }
 
@@ -171,6 +175,9 @@ func TestSlowReceiver(t *testing.T) {
 		server.mu.RUnlock()
 		if waiting != queueSize {
 			t.Errorf("%d datagrams are waiting, want %d", waiting, queueSize)
+		}
+		if got := server.Traffic(); got.Congested == 0 || got.Congested+got.Datagrams != 10*queueSize {
+			t.Errorf("Traffic() = %+v, want %d datagrams in total", got, 10*queueSize)
 		}
 		a.Send(web, []byte("hello"))
 		c.expect(t, received{laptop, "hello"})

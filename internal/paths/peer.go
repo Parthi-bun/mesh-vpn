@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"meshvpn/internal/noise"
@@ -130,6 +131,10 @@ type peer struct {
 	lastHandshake time.Time // When the tunnel last started one, or answered one.
 	distrustUntil time.Time
 
+	// relaySent and relayReceived count bytes. The second one isn't guarded by mu.
+	relaySent     uint64
+	relayReceived atomic.Uint64
+
 	// held is the last datagram, or the first of the last series, if there was neither a relay nor a
 	// direct path that can be relied on. It is most likely the beginning of a handshake, which
 	// would take seconds to repeat.
@@ -181,7 +186,7 @@ func (p *peer) remembered() netip.AddrPort {
 func (p *peer) route() Route {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	route := Route{InUse: p.inUse(time.Now())}
+	route := Route{InUse: p.inUse(time.Now()), RelaySent: p.relaySent, RelayReceived: p.relayReceived.Load()}
 	if p.current != nil {
 		route.Direct, route.Latency, route.Search = p.current.address, p.current.latency, p.search
 	}
@@ -214,10 +219,17 @@ func (p *peer) send(series []byte, size int) {
 			p.conn.sendDirect(p.heard, series)
 		}
 	}
-	sent := p.current != nil && p.conn.sendSeries(p.current.address, series, size) && !p.current.inDoubt(now)
-	if !sent || now.Before(p.distrustUntil) {
+	direct := p.current != nil && p.conn.sendSeries(p.current.address, series, size) && !p.current.inDoubt(now)
+	sent := direct
+	if !direct || now.Before(p.distrustUntil) {
 		for datagram := range slices.Chunk(series, size) {
-			sent = p.conn.sendRelayed(p.key, datagram) || sent
+			switch {
+			case p.conn.sendRelayed(p.key, datagram):
+				p.relaySent += uint64(len(datagram))
+				sent = true
+			case !direct:
+				p.conn.lost.Add(1)
+			}
 		}
 	}
 	p.held = nil // These datagrams are newer.

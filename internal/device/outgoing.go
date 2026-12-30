@@ -71,16 +71,16 @@ func (b *outgoing) route() {
 func (d *Device) recipient(data []byte, now time.Time) *peer {
 	header, err := packet.Parse(data)
 	if err != nil {
-		d.log.Debug("dropped outgoing packet", "reason", err)
+		d.drop(d.log, malformedOutgoing, 1, "error", err)
 		return nil
 	}
 	p, ok := d.peers.Load().routes.Lookup(header.Destination)
 	if !ok {
-		d.log.Debug("dropped outgoing packet", "reason", "no peer has this address", "destination", header.Destination)
+		d.drop(d.log, noPeer, 1, "destination", header.Destination)
 		return nil
 	}
 	if d.filter != nil && !d.filter.Outgoing(p.publicKey, data, now) {
-		p.log.Debug("dropped outgoing packet", "reason", "refused by filter", "destination", header.Destination)
+		d.drop(p.log, refusedOutgoing, 1, "destination", header.Destination)
 		return nil
 	}
 	return p

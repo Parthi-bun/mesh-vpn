@@ -66,7 +66,7 @@ func (b *incoming) process() {
 		kind, err := wire.Classify(datagram)
 		switch {
 		case err != nil:
-			b.device.log.Debug("dropped datagram", "source", b.source, "reason", err)
+			b.device.drop(b.device.log, unknownType, 1, "source", b.source, "error", err)
 		case kind == wire.TypeTransport:
 			b.open(datagram)
 		default:
@@ -83,12 +83,12 @@ func (b *incoming) open(datagram []byte) {
 	}
 	s := b.device.indices.session(message.Receiver)
 	if s == nil {
-		b.device.log.Debug("dropped transport message", "source", b.source, "reason", "unknown session")
+		b.device.drop(b.device.log, unknownSession, 1, "source", b.source)
 		return
 	}
 	content, err := s.open(message, &b.nonce)
 	if err != nil {
-		s.peer.log.Debug("dropped transport message", "source", b.source, "reason", err)
+		b.device.drop(s.peer.log, notAuthentic, 1, "source", b.source, "error", err)
 		return
 	}
 	b.messages = append(b.messages, incomingMessage{s, message.Counter, len(datagram), content})
@@ -110,17 +110,17 @@ func (d *Device) unwrap(content []byte, p *peer, now time.Time) []byte {
 	}
 	header, err := packet.Parse(content)
 	if err != nil {
-		p.log.Debug("dropped incoming packet", "reason", err)
+		d.drop(p.log, malformedIncoming, 1, "error", err)
 		return nil
 	}
 	// The peer has proven who it is, but not that it may use this address.
 	if owner, ok := d.peers.Load().routes.Lookup(header.Source); !ok || owner != p {
-		p.log.Debug("dropped incoming packet", "reason", "source address isn't allowed", "address", header.Source)
+		d.drop(p.log, wrongSource, 1, "address", header.Source)
 		return nil
 	}
 	packet := content[:header.Length]
 	if d.filter != nil && !d.filter.Incoming(p.publicKey, packet, now) {
-		p.log.Debug("dropped incoming packet", "reason", "refused by filter", "address", header.Source)
+		d.drop(p.log, refusedIncoming, 1, "address", header.Source)
 		return nil
 	}
 	return packet
@@ -148,6 +148,6 @@ func (b *incoming) write() {
 		return
 	}
 	if err := b.device.tun.Write(b.packets); err != nil {
-		b.device.log.Debug("dropped incoming packets", "reason", err)
+		b.device.drop(b.device.log, notDelivered, 1, "error", err) // At least one.
 	}
 }

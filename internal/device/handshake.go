@@ -35,7 +35,7 @@ func (d *Device) queueHandshake(message handshakeMessage) {
 	select {
 	case d.handshakes <- message:
 	default:
-		d.log.Debug("dropped handshake message", "source", message.source, "reason", "queue is full")
+		d.drop(d.log, queueFull, 1, "source", message.source)
 	}
 }
 
@@ -70,8 +70,8 @@ func (d *Device) processHandshake(message handshakeMessage, guard *guard) {
 		}
 	case challenge:
 		d.sendCookieReply(guard.checker.Reply(message.datagram, message.source), message.source)
-	case drop:
-		d.log.Debug("dropped handshake message", "source", message.source, "reason", "refused by guard")
+	case refuse:
+		d.drop(d.log, refusedByGuard, 1, "source", message.source)
 	}
 }
 
@@ -82,12 +82,12 @@ func (d *Device) processInitiation(message handshakeMessage) {
 	}
 	handshake, err := noise.ReadInitiation(d.identity, initiation)
 	if err != nil {
-		d.log.Debug("dropped handshake initiation", "source", message.source, "reason", err)
+		d.drop(d.log, invalidHandshake, 1, "source", message.source, "error", err)
 		return
 	}
 	p, known := d.peers.Load().byKey[handshake.Remote]
 	if !known {
-		d.log.Debug("dropped handshake initiation", "source", message.source, "reason", "unknown peer")
+		d.drop(d.log, unknownPeer, 1, "source", message.source)
 		return
 	}
 	p.receivedInitiation(handshake, initiation.Sender, message.source)
@@ -98,9 +98,12 @@ func (d *Device) processResponse(message handshakeMessage) {
 	if err != nil {
 		return
 	}
-	if p := d.indices.peer(response.Receiver); p != nil {
-		p.receivedResponse(response, message.source)
+	p := d.indices.peer(response.Receiver)
+	if p == nil {
+		d.drop(d.log, unexpected, 1, "source", message.source)
+		return
 	}
+	p.receivedResponse(response, message.source)
 }
 
 func (d *Device) processCookieReply(message handshakeMessage) {
@@ -108,9 +111,12 @@ func (d *Device) processCookieReply(message handshakeMessage) {
 	if err != nil {
 		return
 	}
-	if p := d.indices.peer(reply.Receiver); p != nil {
-		p.receivedCookieReply(reply)
+	p := d.indices.peer(reply.Receiver)
+	if p == nil {
+		d.drop(d.log, unexpected, 1, "source", message.source)
+		return
 	}
+	p.receivedCookieReply(reply)
 }
 
 func (d *Device) sendCookieReply(reply *wire.CookieReply, destination netip.AddrPort) {
@@ -134,7 +140,7 @@ type guard struct {
 type verdict int
 
 const (
-	drop verdict = iota
+	refuse verdict = iota
 	challenge
 	admit
 )
@@ -146,7 +152,7 @@ func newGuard(local noise.PublicKey) *guard {
 // inspect judges a message, given how many more are waiting behind it.
 func (g *guard) inspect(message handshakeMessage, queued int) verdict {
 	if !g.checker.CheckMAC1(message.datagram) {
-		return drop
+		return refuse
 	}
 	if !g.overloaded(queued) {
 		return admit
@@ -156,7 +162,7 @@ func (g *guard) inspect(message handshakeMessage, queued int) verdict {
 	}
 	// The source address is genuine, so limiting it can't hurt anyone else.
 	if !g.limiter.Allow(message.source.Addr()) {
-		return drop
+		return refuse
 	}
 	return admit
 }

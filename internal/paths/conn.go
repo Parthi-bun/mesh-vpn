@@ -70,6 +70,7 @@ type Conn struct {
 	peers   atomic.Pointer[peerTable]
 	relay   atomic.Pointer[relay.Link] // Nil while there is no connection.
 	network atomic.Uint64              // A probe.Network.
+	lost    atomic.Uint64
 
 	// open is cancelled when the connection is closed.
 	open  context.Context
@@ -195,6 +196,9 @@ type Route struct {
 	// Search is how long it took to find a direct path, since one side began to look for it
 	// or since the previous one was lost.
 	Search time.Duration
+	// RelaySent and RelayReceived count the bytes of all datagrams for the tunnel that have gone
+	// through the relay so far.
+	RelaySent, RelayReceived uint64
 }
 
 // Route returns the current way to a peer.
@@ -204,6 +208,10 @@ func (c *Conn) Route(key noise.PublicKey) Route {
 	}
 	return Route{}
 }
+
+// Lost counts the datagrams that neither a direct path nor the relay has taken. One of them may be
+// kept for a later attempt.
+func (c *Conn) Lost() uint64 { return c.lost.Load() }
 
 // Run keeps track of this node's external address, until the connection is closed. For that, somebody
 // has to call Receive meanwhile, as the tunnel does.
@@ -258,6 +266,7 @@ func (c *Conn) UseRelay(ctx context.Context, stream io.ReadWriteCloser) error {
 	}
 	return link.Run(ctx, func(key noise.PublicKey, datagram []byte) {
 		if p := c.peers.Load().byKey[key]; p != nil && !c.receiveProbe(datagram, netip.AddrPort{}) {
+			p.relayReceived.Add(uint64(len(datagram)))
 			c.config.Relayed(datagram, p.standIn)
 		}
 	})

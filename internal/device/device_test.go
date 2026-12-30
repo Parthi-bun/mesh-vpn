@@ -1032,7 +1032,7 @@ func TestGuard(t *testing.T) {
 
 		unstamped := newMessage()
 		unstamped.datagram[wire.InitiationSize-2*wire.MACSize] ^= 1
-		inspect(unstamped, 0, drop)
+		inspect(unstamped, 0, refuse)
 		inspect(newMessage(), 0, admit)
 		inspect(newMessage(), overloadThreshold, challenge)
 		m := newMessage()
@@ -1045,7 +1045,7 @@ func TestGuard(t *testing.T) {
 		for range 10 {
 			g.inspect(newMessage(), overloadThreshold)
 		}
-		inspect(newMessage(), overloadThreshold, drop) // Over the rate limit.
+		inspect(newMessage(), overloadThreshold, refuse) // Over the rate limit.
 
 		time.Sleep(overloadCooldown)
 		inspect(newMessage(), 0, admit)
