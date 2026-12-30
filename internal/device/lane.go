@@ -33,9 +33,9 @@ func (l lane) carry(b batch) error {
 	for {
 		previous := <-l.turn
 		isLarge, err := b.read()
-		for err == nil && !isLarge && isClosed(previous) {
-			// This goroutine is faster without help.
+		for err == nil && !isLarge {
 			b.process()
+			<-previous
 			b.write()
 			isLarge, err = b.read()
 		}
@@ -53,14 +53,5 @@ func (l lane) carry(b batch) error {
 		<-previous
 		b.write()
 		close(written)
-	}
-}
-
-func isClosed(c <-chan struct{}) bool {
-	select {
-	case <-c:
-		return true
-	default:
-		return false
 	}
 }
