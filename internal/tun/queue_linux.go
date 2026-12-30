@@ -30,7 +30,7 @@ const (
 	// maxAtOnce is how many packets a call of read returns at most. One system call can send this many.
 	maxAtOnce = 64
 	// enoughAtOnce is how many bytes are worth a call of their own.
-	enoughAtOnce = 32 << 10
+	enoughAtOnce = 128 << 10
 )
 
 var errUnknownWork = errors.New("packet needs work that the device hasn't offered to do")
