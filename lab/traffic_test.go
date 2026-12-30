@@ -174,3 +174,18 @@ func TestPlainTunnelOversizedMTU(t *testing.T) {
 		t.Fatalf("expected outer IPv4 fragmentation, FragCreates went from %d to %d", before, after)
 	}
 }
+
+// TestNetworkWithSmallPackets has a network between the nodes that is too small for the tunnel's datagrams.
+// Linux refuses to send whole series there. But if they come one by one, it divides them into fragments.
+func TestNetworkWithSmallPackets(t *testing.T) {
+	t.Parallel()
+	a, b := tunnel(t, mesh, mesh, tunnelOptions{})
+	for _, n := range []*node{a, b} {
+		n.Run(t, "ip", "link", "set", "wan", "mtu", "1400")
+	}
+	before := fragments(t, a)
+	transfer(t, a, b, transferOptions{})
+	if after := fragments(t, a); after < before+100 {
+		t.Errorf("expected a transfer in fragments, FragCreates went from %d to %d", before, after)
+	}
+}

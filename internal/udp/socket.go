@@ -40,22 +40,30 @@ func (s *Socket) Port() uint16 { return s.conn.LocalAddr().(*net.UDPAddr).AddrPo
 // Close closes the socket, which interrupts Receive.
 func (s *Socket) Close() error { return s.conn.Close() }
 
-// Send sends a series of datagrams. If there is an error, the others may still have been sent.
+// Send sends a series of datagrams. It returns an error if not a single one could be sent, because then
+// there is no way to the destination. If only some are lost, that is like a loss on the way.
 func (s *Socket) Send(series []byte, size int, destination netip.AddrPort) error {
-	var problems []error
+	var problem error
+	hasSent := false
 	for part := range slices.Chunk(series, size*s.atOnce(size)) {
 		if len(part) > size && s.sendAtOnce(s.conn, part, size, destination) == nil {
+			hasSent = true
 			continue
 		}
 		// This is also for a way to the destination that needs smaller packets. The operating system
 		// can divide single datagrams for it, but not series.
 		for datagram := range slices.Chunk(part, size) {
 			if _, err := s.conn.WriteToUDPAddrPort(datagram, destination); err != nil {
-				problems = append(problems, err)
+				problem = err
+			} else {
+				hasSent = true
 			}
 		}
 	}
-	return errors.Join(problems...)
+	if hasSent {
+		return nil
+	}
+	return problem
 }
 
 // Receive waits for a series of datagrams. It returns how many bytes of the buffer they take up, and

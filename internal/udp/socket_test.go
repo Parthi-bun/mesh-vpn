@@ -105,6 +105,21 @@ func TestSendReportsErrors(t *testing.T) {
 	}
 }
 
+// TestPartOfSeriesIsLost checks that this isn't an error. Otherwise, all of it would go through the relay
+// as well.
+func TestPartOfSeriesIsLost(t *testing.T) {
+	a, portA := listen(t)
+	b, portB := listen(t)
+	const tooLarge = 1 << 16
+	destination := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), portB)
+	if err := a.Send(newSeries(3, tooLarge, 100), tooLarge, destination); err != nil {
+		t.Errorf("Send() = %v, although one datagram could be sent", err)
+	}
+	if got, _ := receive(t, b, 1, netip.AddrPortFrom(destination.Addr(), portA)); len(got[0]) != 100 {
+		t.Errorf("received %d bytes instead of the last datagram", len(got[0]))
+	}
+}
+
 func TestCloseInterruptsReceive(t *testing.T) {
 	s, _ := listen(t)
 	result := make(chan error)
