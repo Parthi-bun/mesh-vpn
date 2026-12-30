@@ -75,10 +75,7 @@ func LongestSeries(size int) int { return max(1, min(maxAtOnce, maxBytesAtOnce/s
 
 // atOnce is LongestSeries, unless this version of Linux can't send series.
 func (o *offload) atOnce(size int) int {
-	if o.control == nil {
-		return 1
-	}
-	return LongestSeries(size)
+	return 1
 }
 
 // sendAtOnce sends either all datagrams of a series, or none.
