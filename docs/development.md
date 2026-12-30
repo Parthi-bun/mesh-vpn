@@ -138,3 +138,5 @@ A tag such as `v0.1.0` starts a [workflow](../.github/workflows/release.yml) tha
 ```bash
 deploy/package.sh linux amd64 mesh-vpn.tar.gz
 ```
+
+The programs in it are the same as in the release, byte for byte, if the repository is at the release's tag and nothing in it has been changed. The script builds them with the version of Go that [go.mod](../go.mod) names, whichever one is installed.

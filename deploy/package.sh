@@ -11,12 +11,15 @@ if [ $# -ne 3 ]; then
 fi
 readonly system=$1 processor=$2 archive=$3
 source=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+toolchain=$(sed -n 's/^toolchain //p' "$source/go.mod")
 files=$(mktemp -d)
 trap 'rm -rf "$files"' EXIT
-readonly source files
+readonly source toolchain files
 
-# With these settings, everybody gets the same programs from the same commit and version of Go.
-CGO_ENABLED=0 GOOS=${system/macos/darwin} GOARCH=$processor go build -C "$source" -trimpath -o "$files/mesh-vpn/" \
+# With these settings, everybody gets the same programs from the same commit. If another version of Go
+# is installed, it fetches the right one.
+GOTOOLCHAIN=$toolchain CGO_ENABLED=0 GOOS=${system/macos/darwin} GOARCH=$processor \
+	go build -C "$source" -trimpath -o "$files/mesh-vpn/" \
 	./cmd/meshctl ./cmd/meshd ./cmd/mesh-control ./cmd/natprobe
 cp "$source/deploy/install.sh" "$files/mesh-vpn/"
 if [ "$system" = linux ]; then
