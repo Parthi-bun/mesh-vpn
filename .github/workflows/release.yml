@@ -1,0 +1,110 @@
+name: Release
+
+# A tag such as v0.1.0 becomes a release. Changes to what belongs to one are tried without publishing
+# anything.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [deploy/**, go.mod, .github/workflows/release.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # The tags say which version this is.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false # Nothing that another run has left behind gets into a release.
+      - name: Build an archive for each kind of computer
+        # Not in the repository: with a new file there, Go would take the next one for a changed version.
+        env:
+          ARCHIVES: ${{ runner.temp }}/archives
+        run: |
+          mkdir "$ARCHIVES"
+          for kind in linux-amd64 linux-arm64 macos-amd64 macos-arm64; do
+            deploy/package.sh "${kind%-*}" "${kind#*-}" "$ARCHIVES/mesh-vpn-$kind.tar.gz"
+          done
+          cd "$ARCHIVES"
+          sha256sum -- *.tar.gz | tee SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archives
+          path: ${{ runner.temp }}/archives
+          if-no-files-found: error
+
+  try:
+    name: Install ${{ matrix.kind }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: linux-amd64
+            computer: ubuntu-24.04
+          - kind: linux-arm64
+            computer: ubuntu-24.04-arm
+          - kind: macos-amd64
+            computer: macos-15-intel
+    runs-on: ${{ matrix.computer }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: archives
+      - name: Install the programs, and ask them for their version
+        run: |
+          tar -xzf mesh-vpn-${{ matrix.kind }}.tar.gz
+          sudo mesh-vpn/install.sh
+          version=$(meshctl version)
+          echo "$version"
+          [ "$(meshd -version)" = "$version" ]
+          [ "$(mesh-control -version)" = "$version" ]
+          [[ $version != *dirty* ]]
+          if [ "$GITHUB_REF_TYPE" = tag ]; then [ "$version" = "$GITHUB_REF_NAME" ]; fi
+      # GitHub often has no Mac with an Apple processor to spare. These refuse programs without a valid
+      # signature. An Intel Mac can check that as well.
+      - name: Check the signatures of the programs for Apple processors
+        if: matrix.kind == 'macos-amd64'
+        run: |
+          mkdir apple
+          tar -xzf mesh-vpn-macos-arm64.tar.gz -C apple
+          for program in meshctl meshd mesh-control natprobe; do
+            [ "$(lipo -archs "apple/mesh-vpn/$program")" = arm64 ]
+            codesign --verify "apple/mesh-vpn/$program"
+          done
+
+  publish:
+    name: Publish the release
+    if: github.ref_type == 'tag'
+    needs: try
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write # Together with the next one, this signs where the archives come from.
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: archives
+          path: archives
+      - uses: actions/attest@v4
+        with:
+          subject-path: archives/*.tar.gz
+      - name: Publish the archives, with what the changelog says about this version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v version="$GITHUB_REF_NAME" '$1 == "##" { found = $2 == version; next } found' CHANGELOG.md >notes.md
+          grep -q . notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md archives/*

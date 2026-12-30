@@ -84,6 +84,8 @@ Somebody who controls `meshd` still has this node's place in the mesh, and can r
 
 The programs use few others: Go's own extended library, and on the server a translation of SQLite. The versions and their checksums are part of the repository. Every change is checked for [known vulnerabilities](../.github/workflows/ci.yml).
 
+GitHub builds the [releases](https://github.com/Parthi-bun/mesh-vpn/releases) from this repository, and signs for each archive which commit it comes from. `gh attestation verify FILE --repo Parthi-bun/mesh-vpn` checks that. Whoever doesn't want to trust GitHub can build the programs with `deploy/package.sh`, and gets the same ones, byte for byte.
+
 ## What it can't protect
 
 - **A computer that somebody else controls.** Whoever is root on a member's computer can read and do whatever the member can.
