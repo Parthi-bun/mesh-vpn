@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -207,12 +209,7 @@ func (m *mesh) mustNoticeMove(t *testing.T) {
 // startServer returns the address of the coordination server.
 func (m *mesh) startServer(t *testing.T, admin string) string {
 	t.Helper()
-	unused, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.server = unused.Addr().String()
-	unused.Close()
+	m.server = net.JoinHostPort("127.0.0.1", unusedPort(t))
 	logPath := filepath.Join(m.dir, "server.log")
 	log, err := os.Create(logPath)
 	if err != nil {
@@ -233,12 +230,33 @@ func (m *mesh) startServer(t *testing.T, admin string) string {
 	var url string
 	eventually(t, 10*time.Second, func() error {
 		text, err := os.ReadFile(logPath)
+		if err != nil {
+			return err
+		}
 		if url = meshURL.FindString(string(text)); url == "" {
-			return fmt.Errorf("the server isn't ready: %w\n%s", err, text)
+			return fmt.Errorf("the server isn't ready:\n%s", text)
 		}
 		return nil
 	})
 	return url
+}
+
+// unusedPort returns a port that the server can use on all addresses. It is below those that the
+// operating system picks for connections. Otherwise, any program could get it before the server does.
+func unusedPort(t *testing.T) string {
+	t.Helper()
+	var problem error
+	for range 10 {
+		port := strconv.Itoa(20000 + rand.IntN(10000))
+		listener, err := net.Listen("tcp", ":"+port)
+		if err == nil {
+			listener.Close()
+			return port
+		}
+		problem = err
+	}
+	t.Fatal(problem)
+	return ""
 }
 
 // startMirror adds the other member.
