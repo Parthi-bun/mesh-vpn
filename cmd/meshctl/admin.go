@@ -52,7 +52,7 @@ func adminInit(_ context.Context, args []string) error {
 	defer a.Close()
 	fmt.Printf("%v\n", a.PublicKey())
 	fmt.Fprintf(os.Stderr, "\nThis is the administrator's public key. The coordination server needs it:\n"+
-		"  mesh-control -admin %v -host NAME:PORT\n"+
+		"  sudo mesh-vpn/install.sh %v NAME\n"+
 		"The private key is in %s, together with a record of all decisions.\n"+
 		"Keep a copy in a safe place, and renew it after every change.\n", a.PublicKey(), *path)
 	return nil
