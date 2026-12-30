@@ -2,6 +2,8 @@
 
 A VPN written in Go that connects computers directly with each other, even if both are behind NATs. It speaks the [WireGuard protocol](https://www.wireguard.com/protocol/). A server introduces them, and relays their packets where no direct path exists. It doesn't have to be trusted: nodes check for themselves who belongs to the mesh, and the server can't read what it relays.
 
+**Nobody outside this project has audited it. Don't use it where your safety depends on it.** The [threat model](docs/threat-model.md) says what it protects, from whom, and what it can't protect.
+
 ## Status
 
 | Part | State |
