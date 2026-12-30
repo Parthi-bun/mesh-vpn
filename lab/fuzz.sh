@@ -30,6 +30,7 @@ readonly targets=(
 	relay:FuzzDecode
 	replay:FuzzAgainstReference
 	segment:FuzzJoin
+	segment:FuzzSplit
 	stun:FuzzParse
 	wire:FuzzParse
 )
@@ -39,10 +40,10 @@ readonly targets=(
 # When the time is up, Go sometimes mistakes its own expired deadline for a failure.
 # That isn't one, unless there is also an input that failed.
 fuzz() {
-	local package=$1 name=$2 duration=$3 output=$logs/$1
+	local package=$1 name=$2 duration=$3 output=$logs/$1-$2
 	go test "./internal/$package" -run '^$' -fuzz "^$name\$" -fuzztime "$duration" \
 		-fuzzminimizetime 1s -parallel 1 -timeout 0 2>&1 |
-		awk -v package="$package" '{ print package ": " $0; fflush() }' |
+		awk -v target="$package:$name" '{ print target ": " $0; fflush() }' |
 		tee "$output" && return
 	grep -q ':     context deadline exceeded$' "$output" && ! grep -q 'Failing input' "$output"
 }

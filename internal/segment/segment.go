@@ -69,17 +69,20 @@ func Split(packet []byte, tcpStart, size int, add func(size int) []byte) error {
 	}
 }
 
-// findData returns where the data of a TCP packet begins, or false if there is no complete header.
+// findData returns where the data of a TCP packet begins, or false if the headers before it are
+// incomplete or contradict each other.
 func findData(packet []byte, tcpStart int) (dataStart int, ok bool) {
-	ipSize := ipv4HeaderSize
-	if len(packet) > 0 && isIPv6(packet) {
-		ipSize = ipv6HeaderSize
-	}
-	if tcpStart < ipSize || len(packet) < tcpStart+minTCPSize {
+	if tcpStart < ipv4HeaderSize || len(packet) < tcpStart+minTCPSize {
 		return 0, false
 	}
+	switch packet[0] >> 4 {
+	case 4:
+		ok = tcpStart == int(packet[0]&0xf)*4
+	case 6:
+		ok = tcpStart >= ipv6HeaderSize // Other headers can be in between.
+	}
 	size := int(packet[tcpStart+tcpSize]>>4) * 4
-	return tcpStart + size, size >= minTCPSize && tcpStart+size <= len(packet)
+	return tcpStart + size, ok && size >= minTCPSize && tcpStart+size <= len(packet)
 }
 
 func isIPv6(packet []byte) bool { return packet[0]>>4 == 6 }

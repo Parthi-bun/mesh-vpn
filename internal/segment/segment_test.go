@@ -226,6 +226,8 @@ func TestSplitMalformed(t *testing.T) {
 		"header behind the end":      {tooLong[:ipv4HeaderSize+40], ipv4HeaderSize, 100},
 		"header of 16 bytes":         {tooShort, ipv4HeaderSize, 100},
 		"TCP inside the IP header":   {packet, 10, 100},
+		"options out of nowhere":     {append([]byte{0x46}, packet[1:]...), ipv4HeaderSize, 100},
+		"neither IPv4 nor IPv6":      {append([]byte{0}, packet[1:]...), ipv4HeaderSize, 100},
 		"no space for data":          {packet, ipv4HeaderSize, 0},
 		"too small for IPv6":         {append([]byte{0x60}, packet[1:]...), ipv4HeaderSize, 100},
 		"start behind the end":       {packet, 1000, 100},
@@ -238,4 +240,38 @@ func TestSplitMalformed(t *testing.T) {
 			t.Errorf("%s: no error", name)
 		}
 	}
+}
+
+// FuzzSplit has the operating system hand over anything.
+func FuzzSplit(f *testing.F) {
+	f.Add(newPacket(false, 1, flagACK|flagPSH, options, randomData(500)), uint16(ipv4HeaderSize), uint16(100))
+	f.Add(newPacket(true, 1, flagACK|flagFIN, nil, randomData(500)), uint16(ipv6HeaderSize), uint16(499))
+	f.Fuzz(func(t *testing.T, packet []byte, start, size uint16) {
+		if len(packet) > maxPacketSize || len(packet)/1000 > int(size) {
+			return // Linux doesn't have larger packets, and the others would become too many segments.
+		}
+		_ = CompleteChecksum(bytes.Clone(packet), int(start), int(size))
+
+		var segments [][]byte
+		if err := Split(packet, int(start), int(size), func(size int) []byte {
+			segments = append(segments, make([]byte, size))
+			return segments[len(segments)-1]
+		}); err != nil {
+			if len(segments) > 0 {
+				t.Errorf("there are %d segments in spite of the error", len(segments))
+			}
+			return
+		}
+		dataStart, _ := findData(packet, int(start))
+		var data []byte
+		for i, segment := range segments {
+			if !isValid(sumTCP(segment, int(start))) {
+				t.Errorf("segment %d has a wrong checksum", i)
+			}
+			data = append(data, segment[dataStart:]...)
+		}
+		if !bytes.Equal(data, packet[dataStart:]) {
+			t.Error("the segments don't contain the same data as the packet")
+		}
+	})
 }
