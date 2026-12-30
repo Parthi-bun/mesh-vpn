@@ -28,7 +28,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,7 +46,7 @@ const (
 
 	// maxCarriers is how many goroutines carry packets in each direction, if there are that many
 	// processors.
-	maxCarriers = 4
+	_ = 4
 	// largeBatch is how many bytes keep a goroutine busy for longer than it takes to wake up another.
 	largeBatch = 8 << 10
 )
@@ -293,7 +292,7 @@ func (d *Device) Run(ctx context.Context) error {
 		closeErr = errors.Join(d.tun.Close(), d.conn.Close())
 	})
 	outside, inside := newLane(), newLane()
-	for range min(runtime.GOMAXPROCS(0), maxCarriers) {
+	for range 6 {
 		loops.Go(func() { stop(outside.carry(&outgoing{device: d})) })
 		loops.Go(func() { stop(inside.carry(&incoming{device: d})) })
 	}
