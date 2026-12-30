@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-20 -15 891 462" width="891" height="462">
+<style>
+svg { font: 12.5px ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace; fill: #d1d7e0 }
+.command { fill: #ffffff }
+.prompt { fill: #7ee787 }
+.comment { fill: #e3b341 }
+text, #lines { animation: 33.71s step-end infinite }
+@media (prefers-reduced-motion) { text, #lines { animation: none } }
+#lines { animation-name: scroll; transform: translateY(-522px) }
+@keyframes scroll { 0.00% { transform: translateY(0px) } 4.47% { transform: translateY(0px) } 7.52% { transform: translateY(0px) } 8.83% { transform: translateY(0px) } 14.78% { transform: translateY(0px) } 14.78% { transform: translateY(0px) } 18.90% { transform: translateY(0px) } 18.90% { transform: translateY(0px) } 20.99% { transform: translateY(0px) } 23.96% { transform: translateY(0px) } 23.96% { transform: translateY(0px) } 23.96% { transform: translateY(0px) } 23.96% { transform: translateY(0px) } 23.96% { transform: translateY(0px) } 29.93% { transform: translateY(0px) } 29.93% { transform: translateY(0px) } 32.97% { transform: translateY(0px) } 32.97% { transform: translateY(0px) } 32.97% { transform: translateY(0px) } 32.97% { transform: translateY(0px) } 32.97% { transform: translateY(0px) } 32.97% { transform: translateY(0px) } 32.97% { transform: translateY(0px) } 38.91% { transform: translateY(0px) } 38.91% { transform: translateY(-18px) } 44.43% { transform: translateY(-36px) } 45.96% { transform: translateY(-54px) } 47.47% { transform: translateY(-72px) } 48.97% { transform: translateY(-90px) } 50.51% { transform: translateY(-108px) } 52.02% { transform: translateY(-126px) } 53.51% { transform: translateY(-144px) } 53.79% { transform: translateY(-162px) } 55.05% { transform: translateY(-180px) } 56.56% { transform: translateY(-198px) } 58.09% { transform: translateY(-216px) } 59.58% { transform: translateY(-234px) } 61.09% { transform: translateY(-252px) } 62.62% { transform: translateY(-270px) } 64.13% { transform: translateY(-288px) } 65.64% { transform: translateY(-306px) } 67.14% { transform: translateY(-324px) } 74.60% { transform: translateY(-342px) } 74.65% { transform: translateY(-360px) } 79.11% { transform: translateY(-378px) } 82.16% { transform: translateY(-396px) } 82.16% { transform: translateY(-414px) } 82.16% { transform: translateY(-432px) } 82.16% { transform: translateY(-450px) } 82.16% { transform: translateY(-468px) } 82.16% { transform: translateY(-486px) } 82.17% { transform: translateY(-504px) } 88.13% { transform: translateY(-522px) } }
+@keyframes l0 { 0% { opacity: 0 } 0.00% { opacity: 1 } }
+@keyframes l1 { 0% { opacity: 0 } 4.47% { opacity: 1 } }
+@keyframes l2 { 0% { opacity: 0 } 7.52% { opacity: 1 } }
+@keyframes l3 { 0% { opacity: 0 } 8.83% { opacity: 1 } }
+@keyframes l4 { 0% { opacity: 0 } 14.78% { opacity: 1 } }
+@keyframes l5 { 0% { opacity: 0 } 14.78% { opacity: 1 } }
+@keyframes l6 { 0% { opacity: 0 } 18.90% { opacity: 1 } }
+@keyframes l7 { 0% { opacity: 0 } 18.90% { opacity: 1 } }
+@keyframes l8 { 0% { opacity: 0 } 20.99% { opacity: 1 } }
+@keyframes l9 { 0% { opacity: 0 } 23.96% { opacity: 1 } }
+@keyframes l10 { 0% { opacity: 0 } 23.96% { opacity: 1 } }
+@keyframes l11 { 0% { opacity: 0 } 23.96% { opacity: 1 } }
+@keyframes l12 { 0% { opacity: 0 } 23.96% { opacity: 1 } }
+@keyframes l13 { 0% { opacity: 0 } 23.96% { opacity: 1 } }
+@keyframes l14 { 0% { opacity: 0 } 29.93% { opacity: 1 } }
+@keyframes l15 { 0% { opacity: 0 } 29.93% { opacity: 1 } }
+@keyframes l16 { 0% { opacity: 0 } 32.97% { opacity: 1 } }
+@keyframes l17 { 0% { opacity: 0 } 32.97% { opacity: 1 } }
+@keyframes l18 { 0% { opacity: 0 } 32.97% { opacity: 1 } }
+@keyframes l19 { 0% { opacity: 0 } 32.97% { opacity: 1 } }
+@keyframes l20 { 0% { opacity: 0 } 32.97% { opacity: 1 } }
+@keyframes l21 { 0% { opacity: 0 } 32.97% { opacity: 1 } }
+@keyframes l22 { 0% { opacity: 0 } 32.97% { opacity: 1 } }
+@keyframes l23 { 0% { opacity: 0 } 38.91% { opacity: 1 } }
+@keyframes l24 { 0% { opacity: 0 } 38.91% { opacity: 1 } }
+@keyframes l25 { 0% { opacity: 0 } 44.43% { opacity: 1 } }
+@keyframes l26 { 0% { opacity: 0 } 45.96% { opacity: 1 } }
+@keyframes l27 { 0% { opacity: 0 } 47.47% { opacity: 1 } }
+@keyframes l28 { 0% { opacity: 0 } 48.97% { opacity: 1 } }
+@keyframes l29 { 0% { opacity: 0 } 50.51% { opacity: 1 } }
+@keyframes l30 { 0% { opacity: 0 } 52.02% { opacity: 1 } }
+@keyframes l31 { 0% { opacity: 0 } 53.51% { opacity: 1 } }
+@keyframes l32 { 0% { opacity: 0 } 53.79% { opacity: 1 } }
+@keyframes l33 { 0% { opacity: 0 } 55.05% { opacity: 1 } }
+@keyframes l34 { 0% { opacity: 0 } 56.56% { opacity: 1 } }
+@keyframes l35 { 0% { opacity: 0 } 58.09% { opacity: 1 } }
+@keyframes l36 { 0% { opacity: 0 } 59.58% { opacity: 1 } }
+@keyframes l37 { 0% { opacity: 0 } 61.09% { opacity: 1 } }
+@keyframes l38 { 0% { opacity: 0 } 62.62% { opacity: 1 } }
+@keyframes l39 { 0% { opacity: 0 } 64.13% { opacity: 1 } }
+@keyframes l40 { 0% { opacity: 0 } 65.64% { opacity: 1 } }
+@keyframes l41 { 0% { opacity: 0 } 67.14% { opacity: 1 } }
+@keyframes l42 { 0% { opacity: 0 } 74.60% { opacity: 1 } }
+@keyframes l43 { 0% { opacity: 0 } 74.65% { opacity: 1 } }
+@keyframes l44 { 0% { opacity: 0 } 79.11% { opacity: 1 } }
+@keyframes l45 { 0% { opacity: 0 } 82.16% { opacity: 1 } }
+@keyframes l46 { 0% { opacity: 0 } 82.16% { opacity: 1 } }
+@keyframes l47 { 0% { opacity: 0 } 82.16% { opacity: 1 } }
+@keyframes l48 { 0% { opacity: 0 } 82.16% { opacity: 1 } }
+@keyframes l49 { 0% { opacity: 0 } 82.16% { opacity: 1 } }
+@keyframes l50 { 0% { opacity: 0 } 82.16% { opacity: 1 } }
+@keyframes l51 { 0% { opacity: 0 } 82.17% { opacity: 1 } }
+@keyframes l52 { 0% { opacity: 0 } 88.13% { opacity: 1 } }
+</style>
+<rect x="-20" y="-15" width="891" height="462" rx="8" fill="#151b23"/>
+<svg width="851" height="432">
+<g id="lines">
+<text y="13" class="comment" style="animation-name: l0"># This laptop and a computer named web are in different homes, each behind a NAT.</text>
+<text y="31" class="command" style="animation-name: l1"><tspan class="prompt">laptop$</tspan> sudo meshctl up</text>
+<text y="49" class="output" style="animation-name: l2">Join key: mesh://198.51.100.1:443/5jGw7Leau549ZvWy...</text>
+<text y="67" class="output" style="animation-name: l3">laptop is up at 10.90.0.2</text>
+<text y="85" class="output" style="animation-name: l4"></text>
+<text y="103" class="command" style="animation-name: l5"><tspan class="prompt">laptop$</tspan> sudo meshctl ping -count 3 web</text>
+<text y="121" class="output" style="animation-name: l6">PING 10.90.0.1 (10.90.0.1) 56(84) bytes of data.</text>
+<text y="139" class="output" style="animation-name: l7">64 bytes from 10.90.0.1: icmp_seq=1 ttl=64 time=359 ms</text>
+<text y="157" class="output" style="animation-name: l8">64 bytes from 10.90.0.1: icmp_seq=2 ttl=64 time=58.4 ms</text>
+<text y="175" class="output" style="animation-name: l9">64 bytes from 10.90.0.1: icmp_seq=3 ttl=64 time=56.9 ms</text>
+<text y="193" class="output" style="animation-name: l10"></text>
+<text y="211" class="output" style="animation-name: l11">--- 10.90.0.1 ping statistics ---</text>
+<text y="229" class="output" style="animation-name: l12">3 packets transmitted, 3 received, 0% packet loss, time 2005ms</text>
+<text y="247" class="output" style="animation-name: l13">rtt min/avg/max/mdev = 56.865/157.960/358.576/141.858 ms</text>
+<text y="265" class="output" style="animation-name: l14"></text>
+<text y="283" class="command" style="animation-name: l15"><tspan class="prompt">laptop$</tspan> sudo meshctl status</text>
+<text y="301" class="output" style="animation-name: l16">This node:  laptop (10.90.0.2)</text>
+<text y="319" class="output" style="animation-name: l17">Server:     198.51.100.1:443 (connected)</text>
+<text y="337" class="output" style="animation-name: l18">Relay:      connected</text>
+<text y="355" class="output" style="animation-name: l19">Policy:     version 1798663499</text>
+<text y="373" class="output" style="animation-name: l20"></text>
+<text y="391" class="output" style="animation-name: l21">NAME  ADDRESS    ONLINE  PATH                                    POST-QUANTUM  LAST HANDSHAKE  SENT     RECEIVED</text>
+<text y="409" class="output" style="animation-name: l22">web   10.90.0.1  yes     direct to 198.51.100.4:48533 (49.7 ms)  active        5s ago          1.6 KiB  1.5 KiB</text>
+<text y="427" class="output" style="animation-name: l23"></text>
+<text y="445" class="command" style="animation-name: l24"><tspan class="prompt">laptop$</tspan> ssh 10.90.0.1 &#39;for i in {1..16}; do date +%T.%1N; sleep 0.5; done&#39;</text>
+<text y="463" class="output" style="animation-name: l25">02:15:13.9</text>
+<text y="481" class="output" style="animation-name: l26">02:15:14.4</text>
+<text y="499" class="output" style="animation-name: l27">02:15:14.9</text>
+<text y="517" class="output" style="animation-name: l28">02:15:15.4</text>
+<text y="535" class="output" style="animation-name: l29">02:15:16.0</text>
+<text y="553" class="output" style="animation-name: l30">02:15:16.5</text>
+<text y="571" class="output" style="animation-name: l31">02:15:17.0</text>
+<text y="589" class="comment" style="animation-name: l32"># Now the laptop leaves home, and joins the hotspot of a phone.</text>
+<text y="607" class="output" style="animation-name: l33">02:15:17.5</text>
+<text y="625" class="output" style="animation-name: l34">02:15:18.0</text>
+<text y="643" class="output" style="animation-name: l35">02:15:18.5</text>
+<text y="661" class="output" style="animation-name: l36">02:15:19.0</text>
+<text y="679" class="output" style="animation-name: l37">02:15:19.5</text>
+<text y="697" class="output" style="animation-name: l38">02:15:20.0</text>
+<text y="715" class="output" style="animation-name: l39">02:15:20.6</text>
+<text y="733" class="output" style="animation-name: l40">02:15:21.1</text>
+<text y="751" class="output" style="animation-name: l41">02:15:21.6</text>
+<text y="769" class="output" style="animation-name: l42"></text>
+<text y="787" class="comment" style="animation-name: l43"># The session went on, and the new path is direct as well.</text>
+<text y="805" class="command" style="animation-name: l44"><tspan class="prompt">laptop$</tspan> sudo meshctl status</text>
+<text y="823" class="output" style="animation-name: l45">This node:  laptop (10.90.0.2)</text>
+<text y="841" class="output" style="animation-name: l46">Server:     198.51.100.1:443 (connected)</text>
+<text y="859" class="output" style="animation-name: l47">Relay:      connected</text>
+<text y="877" class="output" style="animation-name: l48">Policy:     version 1798663499</text>
+<text y="895" class="output" style="animation-name: l49"></text>
+<text y="913" class="output" style="animation-name: l50">NAME  ADDRESS    ONLINE  PATH                                    POST-QUANTUM  LAST HANDSHAKE  SENT     RECEIVED</text>
+<text y="931" class="output" style="animation-name: l51">web   10.90.0.1  yes     direct to 198.51.100.4:48533 (54.7 ms)  active        21s ago         8.9 KiB  9.3 KiB</text>
+<text y="949" class="output" style="animation-name: l52"></text>
+</g>
+</svg>
+</svg>
