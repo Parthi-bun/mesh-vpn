@@ -2,6 +2,7 @@ package paths
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"meshvpn/internal/noise"
 	"meshvpn/internal/relay"
 	"meshvpn/internal/stun"
+	"meshvpn/internal/udp"
 )
 
 // access is how a host is connected to the simulated internet. The lab has the same kinds,
@@ -95,7 +97,16 @@ type host struct {
 
 	relayStream net.Conn
 	leaveRelay  func()
-	received    chan string
+	// receiveRelayed handles what arrives through the relay.
+	receiveRelayed func(datagram []byte, source netip.AddrPort)
+	received       chan string
+}
+
+// datagram is what a host receives at once. If it has a size, it is a series of datagrams.
+type datagram struct {
+	data   []byte
+	source netip.AddrPort
+	size   int
 }
 
 // join adds a host to the internet.
@@ -123,6 +134,7 @@ func (n *internet) joinAs(key noise.PrivateKey, kind access) *host {
 		nextPort: 1000 * uint16(number),
 		received: make(chan string, 1000),
 	}
+	h.receiveRelayed = func(datagram []byte, _ netip.AddrPort) { h.received <- string(datagram) }
 	h.forgetMappings()
 	if !kind.translated {
 		h.private = h.public
@@ -138,7 +150,8 @@ func (n *internet) joinAs(key noise.PrivateKey, kind access) *host {
 			defer n.mu.Unlock()
 			return []netip.Addr{h.private}, nil
 		},
-		Log: slog.New(slog.DiscardHandler),
+		Relayed: func(datagram []byte, source netip.AddrPort) { h.receiveRelayed(datagram, source) },
+		Log:     slog.New(slog.DiscardHandler),
 	})
 	n.mu.Lock()
 	n.hosts = append(n.hosts, h)
@@ -210,20 +223,22 @@ func (h *host) moveTo(kind access) {
 
 // receiveAll plays the tunnel's part.
 func (h *host) receiveAll() {
-	buffer := make([]byte, maxDatagramSize)
+	buffer := make([]byte, udp.MaxSeries)
 	for {
-		size, _, err := h.ReadFromUDPAddrPort(buffer)
+		n, size, _, err := h.Receive(buffer)
 		if err != nil {
 			return
 		}
-		h.received <- string(buffer[:size])
+		for datagram := range slices.Chunk(buffer[:n], size) {
+			h.received <- string(datagram)
+		}
 	}
 }
 
 // send sends a datagram the way that the tunnel does.
 func (h *host) send(to *host, text string) {
 	h.net.Helper()
-	if _, err := h.WriteToUDPAddrPort([]byte(text), h.StandIn(to.key)); err != nil {
+	if err := h.Send([]byte(text), len(text), h.StandIn(to.key)); err != nil {
 		h.net.Fatal(err)
 	}
 }
@@ -334,12 +349,12 @@ type socket struct{ *host }
 
 func (h *host) socket() socket { return socket{h} }
 
-func (s socket) ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error) {
+func (s socket) Receive(buffer []byte) (n, size int, source netip.AddrPort, err error) {
 	select {
 	case d := <-s.inbox:
-		return copy(b, d.data), d.source, nil
+		return copy(buffer, d.data), cmp.Or(d.size, len(d.data)), d.source, nil
 	case <-s.closed:
-		return 0, netip.AddrPort{}, net.ErrClosed
+		return 0, 0, netip.AddrPort{}, net.ErrClosed
 	}
 }
 
@@ -348,16 +363,23 @@ func (s socket) Close() error {
 	return nil
 }
 
-func (s socket) WriteToUDPAddrPort(b []byte, destination netip.AddrPort) (int, error) {
+func (s socket) Send(series []byte, size int, destination netip.AddrPort) error {
 	select {
 	case <-s.closed:
-		return 0, net.ErrClosed
+		return net.ErrClosed
 	default:
 	}
+	s.net.mu.Lock()
+	defer s.net.mu.Unlock()
+	for data := range slices.Chunk(bytes.Clone(series), size) {
+		s.sendDatagram(data, destination)
+	}
+	return nil
+}
+
+// sendDatagram sends a single datagram. The caller holds n.mu.
+func (s socket) sendDatagram(data []byte, destination netip.AddrPort) {
 	n := s.net
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	data := bytes.Clone(b)
 	if destination != stunServer {
 		n.sent++
 		if n.tap != nil {
@@ -367,23 +389,23 @@ func (s socket) WriteToUDPAddrPort(b []byte, destination netip.AddrPort) (int, e
 	local := netip.AddrPortFrom(s.private, hostPort)
 	for _, h := range n.hosts {
 		if h.lan == s.lan && destination == netip.AddrPortFrom(h.private, hostPort) {
-			n.deliver(h, datagram{data, local}, destination, lanDelay)
-			return len(b), nil
+			n.deliver(h, datagram{data: data, source: local}, destination, lanDelay)
+			return
 		}
 	}
 	if s.access.blocked || destination.Addr().IsPrivate() {
-		return len(b), nil
+		return
 	}
 	source := s.translate(destination)
 	if destination == stunServer {
 		request, err := stun.ParseRequest(data)
 		if err != nil {
 			n.Errorf("STUN server received %x: %v", data, err)
-			return len(b), nil
+			return
 		}
 		answer := stun.Response{ID: request.ID, Mapped: source}.Marshal()
-		n.deliver(s.host, datagram{answer, stunServer}, source, 2*oneWay)
-		return len(b), nil
+		n.deliver(s.host, datagram{data: answer, source: stunServer}, source, 2*oneWay)
+		return
 	}
 	for _, h := range n.hosts {
 		if h.public == destination.Addr() && !h.access.blocked {
@@ -391,10 +413,9 @@ func (s socket) WriteToUDPAddrPort(b []byte, destination netip.AddrPort) (int, e
 			if n.delay != nil {
 				delay = n.delay(source, destination)
 			}
-			n.deliver(h, datagram{data, source}, destination, delay)
+			n.deliver(h, datagram{data: data, source: source}, destination, delay)
 		}
 	}
-	return len(b), nil
 }
 
 // deliver brings a packet to a host. The caller holds n.mu.

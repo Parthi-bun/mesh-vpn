@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"meshvpn/internal/cookie"
@@ -42,8 +44,9 @@ type peer struct {
 	keys    keyring
 	timers  timers
 
-	lastSession    time.Time
-	sent, received uint64
+	lastSession time.Time
+	received    uint64
+	sent        atomic.Uint64 // Not guarded by mu, because sending takes long.
 
 	// pending is a handshake that this node started and that has no response yet.
 	pending *pendingHandshake
@@ -56,8 +59,9 @@ type peer struct {
 
 	// staged packets wait for a session to encrypt them, oldest first.
 	staged [][]byte
-	// buffer is reused for every message sent.
+	// buffer and nonce are reused for every message that is sent on its own.
 	buffer []byte
+	nonce  nonce
 }
 
 type pendingHandshake struct {
@@ -182,41 +186,62 @@ func (p *peer) status() PeerStatus {
 		Endpoint:      p.endpoint,
 		LastHandshake: p.lastSession,
 		PostQuantum:   p.pq != nil && p.keys.current != nil && p.keys.current.canSend(),
-		Sent:          p.sent,
+		Sent:          p.sent.Load(),
 		Received:      p.received,
 	}
 }
 
-// sendPacket is the event that the operating system has a packet for the peer.
-func (p *peer) sendPacket(packet []byte) {
+// sendPackets is the event that the operating system has packets for the peer. If they can leave now,
+// each message in the batch gets a session, a number and a destination. Encrypting and sending them
+// is up to the caller, because the peer shouldn't be locked for that long.
+func (p *peer) sendPackets(batch *outgoing, messages []outgoingMessage) {
 	if !p.begin() {
 		return
 	}
 	defer p.mu.Unlock()
 	if !p.endpoint.IsValid() {
-		p.log.Debug("dropped outgoing packet", "reason", "endpoint isn't known yet")
+		p.log.Debug("dropped outgoing packets", "reason", "endpoint isn't known yet")
 		return
 	}
-	if s := p.keys.current; s != nil && s.canSend() {
-		p.transmit(s, packet)
+	s := p.keys.current
+	if s == nil || !s.canSend() {
+		for _, m := range messages {
+			p.stage(batch.packet(m))
+		}
+		p.startHandshake()
 		return
 	}
-	p.stage(packet)
-	p.startHandshake()
+	for i := range messages {
+		m := &messages[i]
+		m.session, m.counter, m.endpoint = s, s.takeCounter(), p.endpoint
+	}
+	p.transportSent(s, true)
 }
 
-// receivedTransport is the event that a transport message has arrived from the
-// peer and proved to be authentic.
-func (p *peer) receivedTransport(s *session, source netip.AddrPort, size int, hasData bool) {
+// receivedTransport is the event that transport messages have arrived from the peer and proved to be
+// authentic. It returns those that haven't arrived before.
+func (p *peer) receivedTransport(s *session, source netip.AddrPort, messages []incomingMessage) []incomingMessage {
 	if !p.begin() {
-		return
+		return nil
 	}
 	defer p.mu.Unlock()
+	messages = slices.DeleteFunc(messages, func(m incomingMessage) bool {
+		if s.window.Accept(m.counter) {
+			return false
+		}
+		p.log.Debug("dropped transport message", "source", source, "reason", errReplayed)
+		return true
+	})
+	if len(messages) == 0 || s.control {
+		return messages // What a control session contains has an event of its own.
+	}
 	p.heardFrom(source)
-	p.received += uint64(size)
 	p.authenticatedReceived()
-	if hasData {
-		p.dataReceived()
+	for _, m := range messages {
+		p.received += uint64(m.size)
+		if len(m.content) > 0 {
+			p.dataReceived()
+		}
 	}
 	if p.keys.confirm(s) {
 		// This node's own handshake isn't needed any more. If its response arrived much later,
@@ -229,6 +254,7 @@ func (p *peer) receivedTransport(s *session, source netip.AddrPort, size int, ha
 		current.rekeyRequested = true
 		p.startHandshake()
 	}
+	return messages
 }
 
 // receivedInitiation is the event that the peer has started a handshake.
@@ -364,7 +390,7 @@ func (p *peer) initiate(index uint32, psk noise.PresharedKey, exchanged bool) {
 func (p *peer) sendHandshakeMessage(message []byte) {
 	p.stamper.Stamp(message)
 	p.nextInitiation = time.Now().Add(rekeyTimeout)
-	p.write(message)
+	p.write(message, len(message), p.endpoint)
 	p.authenticatedSent()
 }
 
@@ -408,7 +434,7 @@ func (p *peer) transmitStaged(s *session) {
 	for len(p.staged) > 0 && s.canSend() {
 		packet := p.staged[0]
 		p.staged = p.staged[1:]
-		if p.device.owner(packet) == p {
+		if p.device.owns(p, packet) {
 			p.transmit(s, packet)
 		}
 	}
@@ -431,15 +457,21 @@ func (p *peer) sendKeepalive() {
 
 // transmit encrypts and sends a packet, or a keepalive if it is empty.
 func (p *peer) transmit(s *session, packet []byte) {
-	p.buffer = s.seal(p.buffer, packet, p.device.mtu)
-	if p.write(p.buffer) {
-		p.sent += uint64(len(p.buffer))
-	}
+	message, content := appendMessage(p.buffer[:0], len(packet), p.device.mtu)
+	copy(content, packet)
+	s.seal(message, s.takeCounter(), &p.nonce)
+	p.transmitSeries(message, len(message), p.endpoint)
+	p.buffer = message
+	p.transportSent(s, len(packet) > 0)
+}
+
+// transportSent notes that messages were sent, and starts to look for a new session in time.
+func (p *peer) transportSent(s *session, hasData bool) {
 	p.authenticatedSent()
 	if s.control {
 		return // Already covered by the handshake retry timer.
 	}
-	if len(packet) > 0 {
+	if hasData {
 		p.dataSent()
 	}
 	if s.wantsRekeyAfterSending() {
@@ -447,12 +479,19 @@ func (p *peer) transmit(s *session, packet []byte) {
 	}
 }
 
-// write sends a datagram and reports whether that worked. Failures are not fatal: IP
-// doesn't promise delivery, and the network may be back in a moment.
-func (p *peer) write(datagram []byte) bool {
-	_, err := p.device.conn.WriteToUDPAddrPort(datagram, p.endpoint)
+// transmitSeries sends transport messages of the same size. The caller needn't hold mu.
+func (p *peer) transmitSeries(series []byte, size int, endpoint netip.AddrPort) {
+	if p.write(series, size, endpoint) {
+		p.sent.Add(uint64(len(series)))
+	}
+}
+
+// write sends a series of datagrams and reports whether that worked. Failures are not fatal: IP
+// doesn't promise delivery, and the network may be back in a moment. The caller needn't hold mu.
+func (p *peer) write(series []byte, size int, endpoint netip.AddrPort) bool {
+	err := p.device.conn.Send(series, size, endpoint)
 	if err != nil {
-		p.log.Debug("datagram not sent", "endpoint", p.endpoint, "error", err)
+		p.log.Debug("datagrams not sent", "endpoint", endpoint, "error", err)
 	}
 	return err == nil
 }

@@ -30,6 +30,15 @@ type handshakeMessage struct {
 	source   netip.AddrPort
 }
 
+// queueHandshake has processHandshakes handle a message, unless too many are waiting.
+func (d *Device) queueHandshake(message handshakeMessage) {
+	select {
+	case d.handshakes <- message:
+	default:
+		d.log.Debug("dropped handshake message", "source", message.source, "reason", "queue is full")
+	}
+}
+
 // processHandshakes handles queued messages one at a time until ctx is cancelled.
 func (d *Device) processHandshakes(ctx context.Context) {
 	guard := newGuard(d.identity.PublicKey())
@@ -105,7 +114,8 @@ func (d *Device) processCookieReply(message handshakeMessage) {
 }
 
 func (d *Device) sendCookieReply(reply *wire.CookieReply, destination netip.AddrPort) {
-	if _, err := d.conn.WriteToUDPAddrPort(reply.Marshal(), destination); err != nil {
+	message := reply.Marshal()
+	if err := d.conn.Send(message, len(message), destination); err != nil {
 		d.log.Debug("datagram not sent", "endpoint", destination, "error", err)
 		return
 	}

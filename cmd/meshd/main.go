@@ -21,7 +21,6 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -34,6 +33,7 @@ import (
 	"meshvpn/internal/names"
 	"meshvpn/internal/node"
 	"meshvpn/internal/tun"
+	"meshvpn/internal/udp"
 )
 
 // defaultMTU leaves room on a 1500-byte link for the headers around an encrypted
@@ -129,7 +129,7 @@ func runAlone(ctx context.Context, name, path, statusDir string, mtu int, log *s
 		return err
 	}
 	// Creating the TUN device comes last: once it exists, the tunnel is ready.
-	conn, err := net.ListenUDP("udp", &net.UDPAddr{Port: int(settings.ListenPort)})
+	conn, err := udp.Listen(settings.ListenPort)
 	if err != nil {
 		return err
 	}
@@ -155,7 +155,7 @@ func runAlone(ctx context.Context, name, path, statusDir string, mtu int, log *s
 		}
 		defer closeStatus()
 	}
-	log.Info("tunnel is up", "interface", tunnel.Name(), "listen", conn.LocalAddr(), "mtu", mtu, "peers", len(settings.Peers))
+	log.Info("tunnel is up", "interface", tunnel.Name(), "port", conn.Port(), "mtu", mtu, "peers", len(settings.Peers))
 	return d.Run(ctx)
 }
 

@@ -135,7 +135,7 @@ type utun struct {
 	file *os.File
 
 	readMu     sync.Mutex
-	readBuffer [familySize + 65535]byte
+	readBuffer [familySize + maxPacketSize]byte
 
 	writeMu     sync.Mutex
 	writeBuffer []byte

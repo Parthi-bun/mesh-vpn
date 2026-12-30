@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -31,6 +30,7 @@ import (
 	"meshvpn/internal/noise"
 	"meshvpn/internal/pace"
 	"meshvpn/internal/paths"
+	"meshvpn/internal/udp"
 )
 
 const (
@@ -171,11 +171,15 @@ func start(config Config) (*node, error) {
 	address := n.view.self.Address
 	n.filter = filter.New(address.Addr())
 	n.filter.SetPeers(n.view.permissions())
-	conn, err := listenUDP(last.ListenPort)
+	// Others may still use the port that the node had before.
+	conn, err := udp.Listen(last.ListenPort)
+	if err != nil && last.ListenPort != 0 {
+		conn, err = udp.Listen(0)
+	}
 	if err != nil {
 		return nil, err
 	}
-	n.port = conn.LocalAddr().(*net.UDPAddr).AddrPort().Port()
+	n.port = conn.Port()
 	own, err := noise.NewIdentity(noise.PrivateKey(i.PrivateKey))
 	if err != nil {
 		return nil, errors.Join(err, conn.Close())
@@ -186,7 +190,10 @@ func start(config Config) (*node, error) {
 		Port:       n.port,
 		Mesh:       address.Masked(),
 		STUNServer: i.Server.Host, // It uses the same number for TCP and UDP.
-		Log:        n.log,
+		Relayed: func(datagram []byte, source netip.AddrPort) {
+			n.device.Receive(datagram, source) // There is no relay before the device exists.
+		},
+		Log: n.log,
 	})
 	n.paths.SetPeers(n.view.keys())
 	for key, address := range last.Addresses {

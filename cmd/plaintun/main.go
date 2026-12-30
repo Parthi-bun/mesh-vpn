@@ -102,15 +102,19 @@ func forward(ctx context.Context, device *tun.Device, conn *net.UDPConn, peer ne
 // deviceToNetwork sends every packet that the operating system routes into the
 // tunnel to the peer. One packet becomes one datagram.
 func deviceToNetwork(device *tun.Device, conn *net.UDPConn, peer netip.AddrPort) error {
-	packet := make([]byte, maxPacketSize)
 	for {
-		n, err := device.Read(packet)
-		if err != nil {
+		var packets [][]byte
+		if err := device.Read(func(size int) []byte {
+			packets = append(packets, make([]byte, size))
+			return packets[len(packets)-1]
+		}); err != nil {
 			return fmt.Errorf("read from tunnel device: %w", err)
 		}
-		// IP doesn't guarantee delivery, so a failed send is just a lost packet.
-		if _, err := conn.WriteToUDPAddrPort(packet[:n], peer); err != nil {
-			slog.Warn("packet not sent", "bytes", n, "error", err)
+		for _, packet := range packets {
+			// IP doesn't guarantee delivery, so a failed send is just a lost packet.
+			if _, err := conn.WriteToUDPAddrPort(packet, peer); err != nil {
+				slog.Warn("packet not sent", "bytes", len(packet), "error", err)
+			}
 		}
 	}
 }
@@ -127,7 +131,7 @@ func networkToDevice(conn *net.UDPConn, device *tun.Device, peer netip.AddrPort)
 		if netip.AddrPortFrom(from.Addr().Unmap(), from.Port()) != peer {
 			continue
 		}
-		if _, err := device.Write(packet[:n]); err != nil {
+		if err := device.Write([][]byte{packet[:n]}); err != nil {
 			slog.Warn("packet not delivered", "bytes", n, "error", err)
 		}
 	}

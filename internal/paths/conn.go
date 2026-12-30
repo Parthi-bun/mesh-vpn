@@ -18,14 +18,13 @@
 package paths
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,12 +34,6 @@ import (
 	"meshvpn/internal/probe"
 	"meshvpn/internal/relay"
 	"meshvpn/internal/stun"
-)
-
-const (
-	maxDatagramSize = 1 << 16
-	// incomingSize is how many datagrams wait for the tunnel to read them.
-	incomingSize = 256
 )
 
 // standIns is where the peers' stand-in addresses are from. It is reserved for documentation
@@ -64,22 +57,23 @@ type Config struct {
 	// LocalAddresses returns the addresses of this computer. If it is nil, the operating
 	// system is asked.
 	LocalAddresses func() ([]netip.Addr, error)
-	Log            *slog.Logger
+	// Relayed is called with every datagram for the tunnel that arrives through the relay, and
+	// with the stand-in of the peer that has sent it. The datagram is only valid during the call.
+	Relayed func(datagram []byte, source netip.AddrPort)
+	Log     *slog.Logger
 }
 
 // Conn is a connection to all peers. It implements [device.Conn].
 type Conn struct {
-	config   Config
-	log      *slog.Logger
-	incoming chan datagram
-	peers    atomic.Pointer[peerTable]
-	relay    atomic.Pointer[relay.Link] // Nil while there is no connection.
-	network  atomic.Uint64              // A probe.Network.
+	config  Config
+	log     *slog.Logger
+	peers   atomic.Pointer[peerTable]
+	relay   atomic.Pointer[relay.Link] // Nil while there is no connection.
+	network atomic.Uint64              // A probe.Network.
 
-	// closed is closed after failure has been set.
-	closed  chan struct{}
-	close   func(error)
-	failure error
+	// open is cancelled when the connection is closed.
+	open  context.Context
+	close context.CancelFunc
 
 	// lookAgain asks for a check of the external address, and found tells the owner that a
 	// path has been found.
@@ -111,11 +105,6 @@ func newPeerTable() *peerTable {
 	}
 }
 
-type datagram struct {
-	data   []byte
-	source netip.AddrPort
-}
-
 // New returns a connection without peers. Run has to be called to make it work.
 func New(config Config) *Conn {
 	if config.LocalAddresses == nil {
@@ -124,19 +113,11 @@ func New(config Config) *Conn {
 	c := &Conn{
 		config:    config,
 		log:       config.Log,
-		incoming:  make(chan datagram, incomingSize),
-		closed:    make(chan struct{}),
 		lookAgain: make(chan struct{}, 1),
 		found:     make(chan struct{}, 1),
 		questions: make(map[stun.TransactionID]chan<- netip.AddrPort),
 	}
-	var once sync.Once
-	c.close = func(err error) {
-		once.Do(func() {
-			c.failure = err
-			close(c.closed)
-		})
-	}
+	c.open, c.close = context.WithCancel(context.Background())
 	c.peers.Store(newPeerTable())
 	c.enterNetwork()
 	return c
@@ -224,55 +205,46 @@ func (c *Conn) Route(key noise.PublicKey) Route {
 	return Route{}
 }
 
-// Run receives datagrams, and keeps track of this node's external address, until the
-// connection is closed.
+// Run keeps track of this node's external address, until the connection is closed. For that, somebody
+// has to call Receive meanwhile, as the tunnel does.
 func (c *Conn) Run() {
-	ctx, cancel := context.WithCancel(context.Background())
-	var helpers sync.WaitGroup
-	helpers.Go(func() { c.watchExternalAddress(ctx) })
-	c.close(c.receive())
-	cancel()
-	helpers.Wait()
+	c.watchExternalAddress(c.open)
 	for _, p := range c.peers.Load().byKey {
 		p.stop()
 	}
 }
 
-// receive reads from the socket until that fails.
-func (c *Conn) receive() error {
-	buffer := make([]byte, maxDatagramSize)
+// Receive waits for a series of datagrams for the tunnel that comes directly from an address. What is
+// meant for the Conn is handled here. It may also be a part of the series, and the tunnel ignores it.
+func (c *Conn) Receive(buffer []byte) (n, size int, source netip.AddrPort, err error) {
 	for {
-		n, source, err := c.config.Socket.ReadFromUDPAddrPort(buffer)
+		n, size, source, err = c.config.Socket.Receive(buffer)
 		if err != nil {
-			return err
+			return 0, 0, source, err
 		}
-		// A dual-stack socket reports IPv4 senders as IPv4-mapped IPv6 addresses.
-		source = netip.AddrPortFrom(source.Addr().Unmap(), source.Port())
-		if !c.receiveAnswer(buffer[:n]) {
-			c.receiveDatagram(context.Background(), buffer[:n], source, netip.AddrPort{})
+		forTunnel := false
+		for datagram := range slices.Chunk(buffer[:n], size) {
+			if !c.receiveAnswer(datagram) && !c.receiveProbe(datagram, source) {
+				forTunnel = true
+			}
+		}
+		if forTunnel {
+			return n, size, source, nil
 		}
 	}
 }
 
-// receiveDatagram handles a datagram from a peer. It either came directly from an address, or
-// through the relay on behalf of a stand-in. If the tunnel is busy, this waits until it isn't,
-// the connection is closed or ctx is cancelled.
-func (c *Conn) receiveDatagram(ctx context.Context, data []byte, direct, relayed netip.AddrPort) {
-	if label, ok := probe.LabelOf(data); ok {
-		if p := c.peers.Load().byLabel[label]; p != nil {
-			p.receiveProbe(data, direct)
-		}
-		return
+// receiveProbe reports whether a datagram was a probe. It came directly from an address or, if that
+// isn't valid, through the relay.
+func (c *Conn) receiveProbe(datagram []byte, source netip.AddrPort) bool {
+	label, ok := probe.LabelOf(datagram)
+	if !ok {
+		return false
 	}
-	source := direct
-	if !source.IsValid() {
-		source = relayed
+	if p := c.peers.Load().byLabel[label]; p != nil {
+		p.receiveProbe(datagram, source)
 	}
-	select {
-	case c.incoming <- datagram{bytes.Clone(data), source}:
-	case <-c.closed:
-	case <-ctx.Done():
-	}
+	return true
 }
 
 // UseRelay sends and receives through a connection to a relay, until the connection fails or
@@ -284,9 +256,9 @@ func (c *Conn) UseRelay(ctx context.Context, stream io.ReadWriteCloser) error {
 	for _, p := range c.peers.Load().byKey {
 		p.relayConnected()
 	}
-	return link.Run(ctx, func(ctx context.Context, key noise.PublicKey, data []byte) {
-		if p := c.peers.Load().byKey[key]; p != nil {
-			c.receiveDatagram(ctx, data, netip.AddrPort{}, p.standIn)
+	return link.Run(ctx, func(key noise.PublicKey, datagram []byte) {
+		if p := c.peers.Load().byKey[key]; p != nil && !c.receiveProbe(datagram, netip.AddrPort{}) {
+			c.config.Relayed(datagram, p.standIn)
 		}
 	})
 }
@@ -318,45 +290,38 @@ func (c *Conn) currentNetwork() probe.Network { return probe.Network(c.network.L
 func (c *Conn) HasRelay() bool { return c.relay.Load() != nil }
 
 // sendRelayed reports whether the relay has taken a datagram. It may still get lost.
-func (c *Conn) sendRelayed(key noise.PublicKey, data []byte) bool {
+func (c *Conn) sendRelayed(key noise.PublicKey, datagram []byte) bool {
 	link := c.relay.Load()
-	return link != nil && link.Send(key, data)
+	return link != nil && link.Send(key, datagram)
 }
 
 // sendDirect reports whether the operating system has sent a datagram.
-func (c *Conn) sendDirect(address netip.AddrPort, data []byte) bool {
-	_, err := c.config.Socket.WriteToUDPAddrPort(data, address)
-	return err == nil
+func (c *Conn) sendDirect(address netip.AddrPort, datagram []byte) bool {
+	return c.sendSeries(address, datagram, len(datagram))
 }
 
-// ReadFromUDPAddrPort returns the next datagram for the tunnel. The source is the address it
-// really came from or, if it came through the relay, the peer's stand-in.
-func (c *Conn) ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error) {
-	select {
-	case d := <-c.incoming:
-		return copy(b, d.data), d.source, nil
-	case <-c.closed:
-		return 0, netip.AddrPort{}, c.failure
-	}
+// sendSeries does the same for a series of datagrams.
+func (c *Conn) sendSeries(address netip.AddrPort, series []byte, size int) bool {
+	return c.config.Socket.Send(series, size, address) == nil
 }
 
-// WriteToUDPAddrPort sends a datagram to a peer, if the destination is a stand-in, or to a real
-// address, to answer somebody who isn't known yet.
-func (c *Conn) WriteToUDPAddrPort(b []byte, destination netip.AddrPort) (int, error) {
+// Send sends a series of datagrams to a peer, if the destination is a stand-in, or to a real address,
+// to answer somebody who isn't known yet.
+func (c *Conn) Send(series []byte, size int, destination netip.AddrPort) error {
 	if !standIns.Contains(destination.Addr()) {
-		return c.config.Socket.WriteToUDPAddrPort(b, destination)
+		return c.config.Socket.Send(series, size, destination)
 	}
 	p := c.peers.Load().byStandIn[destination]
 	if p == nil {
-		return 0, errUnknownPeer
+		return errUnknownPeer
 	}
-	p.send(b)
-	return len(b), nil
+	p.send(series, size)
+	return nil
 }
 
-// Close closes the socket, which ends Run.
+// Close closes the socket, which interrupts Receive, and ends Run.
 func (c *Conn) Close() error {
-	c.close(net.ErrClosed)
+	c.close()
 	return c.config.Socket.Close()
 }
 

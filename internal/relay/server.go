@@ -50,7 +50,7 @@ func (s *Server) Serve(ctx context.Context, node noise.PublicKey, stream io.Read
 			delete(s.links, node)
 		}
 	}()
-	return link.Run(ctx, func(_ context.Context, destination noise.PublicKey, datagram []byte) {
+	return link.Run(ctx, func(destination noise.PublicKey, datagram []byte) {
 		s.mu.RLock()
 		receiver, connected := s.links[destination]
 		s.mu.RUnlock()

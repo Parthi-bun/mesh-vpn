@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -120,9 +121,9 @@ type peer struct {
 	lastHandshake time.Time // When the tunnel last started one, or answered one.
 	distrustUntil time.Time
 
-	// held is the last datagram, if there was neither a relay nor a direct path that can be
-	// relied on. It is most likely the beginning of a handshake, which would take seconds to
-	// repeat.
+	// held is the last datagram, or the first of the last series, if there was neither a relay nor a
+	// direct path that can be relied on. It is most likely the beginning of a handshake, which
+	// would take seconds to repeat.
 	held []byte
 }
 
@@ -180,9 +181,9 @@ func (p *peer) route() Route {
 
 // Events. They lock mu.
 
-// send is the event that the tunnel has a datagram for the peer. It never fails: like any
-// network, it may lose the datagram.
-func (p *peer) send(datagram []byte) {
+// send is the event that the tunnel has a series of datagrams for the peer. It never fails: like any
+// network, it may lose some of them.
+func (p *peer) send(series []byte, size int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.stopped {
@@ -196,21 +197,23 @@ func (p *peer) send(datagram []byte) {
 		p.searchNow(now)
 		p.step()
 	}
-	if isHandshake(datagram) {
+	if isHandshake(series) { // These always come alone.
 		p.noteHandshake(now)
 		if p.needsPath(now) && p.heard.IsValid() {
 			// This may be the answer to a handshake that came from there. After waking up, a peer
 			// often finds this node before it is connected to the relay again.
-			p.conn.sendDirect(p.heard, datagram)
+			p.conn.sendDirect(p.heard, series)
 		}
 	}
-	sent := p.current != nil && p.conn.sendDirect(p.current.address, datagram) && !p.current.inDoubt(now)
+	sent := p.current != nil && p.conn.sendSeries(p.current.address, series, size) && !p.current.inDoubt(now)
 	if !sent || now.Before(p.distrustUntil) {
-		sent = p.conn.sendRelayed(p.key, datagram) || sent
+		for datagram := range slices.Chunk(series, size) {
+			sent = p.conn.sendRelayed(p.key, datagram) || sent
+		}
 	}
-	p.held = nil // This datagram is newer.
+	p.held = nil // These datagrams are newer.
 	if !sent && !p.conn.HasRelay() {
-		p.held = bytes.Clone(datagram)
+		p.held = bytes.Clone(series[:size])
 	}
 }
 

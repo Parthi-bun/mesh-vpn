@@ -36,7 +36,7 @@ func connect(t *testing.T, server *Server, key noise.PublicKey) *client {
 	go server.Serve(t.Context(), key, far)
 	c := &client{Link: NewLink(near), inbox: make(chan received, 1000), end: make(chan error, 1)}
 	go func() {
-		c.end <- c.Run(t.Context(), func(_ context.Context, from noise.PublicKey, datagram []byte) {
+		c.end <- c.Run(t.Context(), func(from noise.PublicKey, datagram []byte) {
 			c.inbox <- received{from, string(datagram)}
 		})
 	}()

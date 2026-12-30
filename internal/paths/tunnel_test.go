@@ -29,16 +29,22 @@ type tunnel struct {
 	closed   chan struct{}
 }
 
-func (t *tunnel) Read(b []byte) (int, error) {
+func (t *tunnel) Read(add func(size int) []byte) error {
 	select {
 	case packet := <-t.outgoing:
-		return copy(b, packet), nil
+		copy(add(len(packet)), packet)
+		return nil
 	case <-t.closed:
-		return 0, net.ErrClosed
+		return net.ErrClosed
 	}
 }
 
-func (t *tunnel) Write(b []byte) (int, error) { t.arrived <- struct{}{}; return len(b), nil }
+func (t *tunnel) Write(packets [][]byte) error {
+	for range packets {
+		t.arrived <- struct{}{}
+	}
+	return nil
+}
 
 func (t *tunnel) Close() error { close(t.closed); return nil }
 
@@ -76,7 +82,7 @@ func (n *internet) connectTunnels(kindA, kindB access) (a, b *tunnel) {
 		if err != nil {
 			n.Fatal(err)
 		}
-		own.device = d
+		own.device, own.receiveRelayed = d, d.Receive
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() { own.Run(); close(done) }()

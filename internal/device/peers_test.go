@@ -117,9 +117,9 @@ func TestWaitingPacketsFollowTheAddress(t *testing.T) {
 // blockedConn can't send anything until it is closed.
 type blockedConn struct{ *fakeConn }
 
-func (c blockedConn) WriteToUDPAddrPort([]byte, netip.AddrPort) (int, error) {
+func (c blockedConn) Send([]byte, int, netip.AddrPort) error {
 	<-c.closed
-	return 0, net.ErrClosed
+	return net.ErrClosed
 }
 
 // TestStopWhileStarting cancels a device whose first message is stuck.
@@ -215,7 +215,7 @@ type brokenTUN struct {
 
 var errRead, errClose = errors.New("can't read"), errors.New("can't close")
 
-func (brokenTUN) Read([]byte) (int, error) { return 0, errRead }
+func (brokenTUN) Read(func(int) []byte) error { return errRead }
 
 func (b brokenTUN) Close() error {
 	b.onClose()

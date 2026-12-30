@@ -1,6 +1,6 @@
 # 4. One mutex per peer
 
-**Decision:** Everything that changes about a peer is guarded by one mutex, including encryption and sending. Decryption happens outside of it. Timers run their action with the mutex held, after checking that they haven't been stopped or postponed in the meantime.
+**Decision:** Everything that changes about a peer is guarded by one mutex. What takes long happens outside of it: while the mutex is held, a batch of packets only gets its session and its numbers, or the numbers of those that have arrived are checked. Timers run their action with the mutex held, after checking that they haven't been stopped or postponed in the meantime.
 
 **Considered**
 

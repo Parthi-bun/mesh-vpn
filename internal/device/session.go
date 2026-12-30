@@ -53,13 +53,13 @@ type session struct {
 	send    cipher.AEAD
 	receive cipher.AEAD
 
-	// nextCounter numbers sent messages. Guarded by peer.mu.
+	// nextCounter numbers the messages that are sent. Guarded by peer.mu.
 	nextCounter uint64
 	// rekeyRequested prevents each received message from asking for a new session
 	// once this one is nearly over. Guarded by peer.mu.
 	rekeyRequested bool
 
-	// window tracks received messages. Only receiveDatagrams uses it.
+	// window tracks the messages that have been received. Guarded by peer.mu.
 	window replay.Window
 }
 
@@ -109,39 +109,53 @@ func (s *session) wantsRekeyAfterReceiving() bool {
 	return s.initiator && !s.rekeyRequested && s.age() >= rejectAfterTime-keepaliveTimeout-rekeyTimeout
 }
 
-// seal encrypts a packet, or a keepalive if it is empty, into a transport message.
-// It reuses the buffer's storage. The caller must check canSend first.
-func (s *session) seal(buffer, packet []byte, mtu int) []byte {
+// takeCounter returns the number for a new message. No two messages may have the same one, so the
+// caller must check canSend first.
+func (s *session) takeCounter() uint64 {
 	counter := s.nextCounter
 	s.nextCounter++
-
-	message := wire.AppendTransportHeader(buffer[:0], s.remoteIndex, counter)
-	message = append(message, packet...)
-	message = append(message, make([]byte, paddedSize(len(packet), mtu)-len(packet))...)
-	header, plaintext := message[:wire.TransportHeaderSize], message[wire.TransportHeaderSize:]
-	return s.send.Seal(header, nonce(counter), plaintext, nil)
+	return counter
 }
 
-// open decrypts a transport message in place. The result may end in padding.
-func (s *session) open(message wire.Transport) ([]byte, error) {
+// appendMessage makes room for a transport message at the end of a buffer. It also returns the part of
+// the room that the packet has to be copied to. A keepalive is an empty packet.
+func appendMessage(buffer []byte, size, mtu int) (extended, packet []byte) {
+	start, padded := len(buffer), paddedSize(size, mtu)
+	end := start + padded + wire.TransportOverhead
+	extended = slices.Grow(buffer, end-start)[:end]
+	content := extended[start+wire.TransportHeaderSize:][:padded]
+	clear(content[size:]) // The buffer may have been used before.
+	return extended, content[:size]
+}
+
+// seal encrypts a transport message in place. It comes from appendMessage, and the packet is in it.
+func (s *session) seal(message []byte, counter uint64, n *nonce) {
+	header := wire.AppendTransportHeader(message[:0], s.remoteIndex, counter)
+	content := message[len(header) : len(message)-chacha20poly1305.Overhead]
+	s.send.Seal(content[:0], n.of(counter), content, nil)
+}
+
+// open decrypts a transport message in place. The result may end in padding, and the message may be a
+// replay.
+func (s *session) open(message wire.Transport, n *nonce) ([]byte, error) {
 	if s.age() >= rejectAfterTime || message.Counter >= rejectAfterMessages {
 		return nil, errSessionExpired
 	}
-	plaintext, err := s.receive.Open(message.Ciphertext[:0], nonce(message.Counter), message.Ciphertext, nil)
+	content, err := s.receive.Open(message.Ciphertext[:0], n.of(message.Counter), message.Ciphertext, nil)
 	if err != nil {
 		return nil, errNotAuthentic
 	}
-	if !s.window.Accept(message.Counter) {
-		return nil, errReplayed
-	}
-	return plaintext, nil
+	return content, nil
 }
 
-// nonce encodes a counter the way ChaCha20-Poly1305 expects it in this protocol.
-func nonce(counter uint64) []byte {
-	n := make([]byte, chacha20poly1305.NonceSize)
+// nonce is the storage for a number that is used once. It is there to be used again for the next
+// message. A new one for each would keep the garbage collector busy.
+type nonce [chacha20poly1305.NonceSize]byte
+
+// of encodes a counter the way ChaCha20-Poly1305 expects it in this protocol.
+func (n *nonce) of(counter uint64) []byte {
 	binary.LittleEndian.PutUint64(n[4:], counter)
-	return n
+	return n[:]
 }
 
 // paddedSize rounds a packet's size up, but not past the MTU, which could make the

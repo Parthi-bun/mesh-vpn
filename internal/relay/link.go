@@ -72,8 +72,8 @@ func (l *Link) Send(peer noise.PublicKey, datagram []byte) bool {
 
 // Run calls receive for every datagram that arrives, until the connection fails or ctx is
 // cancelled. Then it closes the stream and says why. The datagram is only valid during the
-// call. If receive has to wait for something, it must stop when its context is cancelled.
-func (l *Link) Run(ctx context.Context, receive func(ctx context.Context, peer noise.PublicKey, datagram []byte)) error {
+// call, which mustn't take long.
+func (l *Link) Run(ctx context.Context, receive func(peer noise.PublicKey, datagram []byte)) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	silence := time.AfterFunc(silenceTimeout, func() { cancel(errSilence) })
 	defer silence.Stop()
@@ -94,7 +94,7 @@ func (l *Link) Run(ctx context.Context, receive func(ctx context.Context, peer n
 		}
 		silence.Reset(silenceTimeout)
 		if len(datagram) > 0 {
-			receive(ctx, peer, datagram)
+			receive(peer, datagram)
 		}
 	}
 	helpers.Wait()

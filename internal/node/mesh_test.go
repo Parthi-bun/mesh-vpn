@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -292,22 +293,25 @@ func newFakeTUN() *fakeTUN {
 	return t
 }
 
-func (t *fakeTUN) Read(b []byte) (int, error) {
+func (t *fakeTUN) Read(add func(size int) []byte) error {
 	select {
 	case packet := <-t.outgoing:
-		return copy(b, packet), nil
+		copy(add(len(packet)), packet)
+		return nil
 	case <-t.closed:
-		return 0, os.ErrClosed
+		return os.ErrClosed
 	}
 }
 
-func (t *fakeTUN) Write(packet []byte) (int, error) {
-	select {
-	case t.incoming <- append([]byte(nil), packet...):
-		return len(packet), nil
-	case <-t.closed:
-		return 0, os.ErrClosed
+func (t *fakeTUN) Write(packets [][]byte) error {
+	for _, packet := range packets {
+		select {
+		case t.incoming <- bytes.Clone(packet):
+		case <-t.closed:
+			return os.ErrClosed
+		}
 	}
+	return nil
 }
 
 func (t *fakeTUN) Close() error { t.close(); return nil }

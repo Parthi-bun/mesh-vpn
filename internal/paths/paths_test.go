@@ -1,12 +1,12 @@
 package paths
 
 import (
-	"context"
 	"fmt"
 	"math"
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -274,7 +274,7 @@ func TestNewsOfMoveComesFirst(t *testing.T) {
 
 		near, far := net.Pipe()
 		var isProbe []bool
-		go relay.NewLink(far).Run(t.Context(), func(_ context.Context, _ noise.PublicKey, datagram []byte) {
+		go relay.NewLink(far).Run(t.Context(), func(_ noise.PublicKey, datagram []byte) {
 			_, probe := probe.LabelOf(datagram)
 			isProbe = append(isProbe, probe)
 		})
@@ -477,7 +477,7 @@ func TestRememberedAddress(t *testing.T) {
 		b.relayStream.Close()
 		time.Sleep(idleAfter + deadAfter)
 		ping := b.probesTo(a).Seal(probe.Ping{ID: probe.NewID()})
-		a.inbox <- datagram{ping, netip.MustParseAddrPort("198.51.100.200:1")}
+		a.inbox <- datagram{data: ping, source: netip.MustParseAddrPort("198.51.100.200:1")}
 		synctest.Wait()
 		if got, want := a.Remembered()[b.key], netip.AddrPortFrom(b.public, hostPort); got != want {
 			t.Errorf("a remembers b at %v, want %v", got, want)
@@ -553,7 +553,7 @@ func TestReplay(t *testing.T) {
 				return false
 			})
 			for i, data := range recorded {
-				a.inbox <- datagram{data, netip.AddrPortFrom(netip.AddrFrom4([4]byte{192, 0, 2, byte(i)}), 53)}
+				a.inbox <- datagram{data: data, source: netip.AddrPortFrom(netip.AddrFrom4([4]byte{192, 0, 2, byte(i)}), 53)}
 			}
 			synctest.Wait()
 			if after := a.pathCount(b); after != before {
@@ -602,32 +602,6 @@ func TestOwnAddress(t *testing.T) {
 		talk(a, b, time.Second)
 		if !isDirect(a, b) {
 			t.Error("there is no direct path")
-		}
-	})
-}
-
-// TestBusyTunnel has the relay fail while the tunnel can't keep up with what arrives. The
-// node has to notice, or it wouldn't connect again.
-func TestBusyTunnel(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		n := newInternet(t)
-		a, b := n.join(blocked), n.join(blocked)
-		a.SetPeers([]noise.PublicKey{b.key}) // Nobody reads what a receives.
-		near, far := net.Pipe()
-		done := make(chan struct{})
-		go func() { a.UseRelay(t.Context(), near); close(done) }()
-		relayed := relay.NewLink(far)
-		go relayed.Run(t.Context(), nil)
-		for range incomingSize + 1 {
-			relayed.Send(b.key, []byte("hello"))
-			synctest.Wait()
-		}
-		far.Close()
-		time.Sleep(time.Minute) // It only notices when it sends the next heartbeat.
-		select {
-		case <-done:
-		default:
-			t.Error("still waiting for the tunnel")
 		}
 	})
 }
@@ -836,6 +810,30 @@ func TestRelayedPing(t *testing.T) {
 	})
 }
 
+// TestMixedSeries has a ping arrive together with datagrams for the tunnel. Linux combines them if they
+// come from the same address, and if the ping is the last one and shorter.
+func TestMixedSeries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(public), n.join(public)
+		n.start(a, b)
+		ping := b.probesTo(a).Seal(probe.Ping{ID: probe.NewID()})
+		data := strings.Repeat("x", len(ping)+1)
+		a.inbox <- datagram{
+			data:   append([]byte(data+data), ping...),
+			source: netip.AddrPortFrom(b.public, hostPort),
+			size:   len(data),
+		}
+		answers := n.packetsDuring(time.Millisecond)
+		if len(a.received) != 3 || <-a.received != data || <-a.received != data {
+			t.Error("the tunnel hasn't received the whole series")
+		}
+		if answers != 1 {
+			t.Errorf("%d answers to the ping, want 1", answers)
+		}
+	})
+}
+
 // TestHeldDatagram gets rid of a datagram that is waiting for a path as soon as a newer one has
 // been sent. Otherwise it would arrive much later, when nobody expects it any more.
 func TestHeldDatagram(t *testing.T) {
@@ -886,7 +884,7 @@ func TestUnusableKey(t *testing.T) {
 		n.start(a)
 		weak := noise.PublicKey{} // It would let everybody know the secret.
 		a.SetPeers([]noise.PublicKey{weak})
-		if _, err := a.WriteToUDPAddrPort([]byte("hello"), a.StandIn(weak)); err != nil {
+		if err := a.Send([]byte("hello"), 5, a.StandIn(weak)); err != nil {
 			t.Error(err)
 		}
 		time.Sleep(time.Minute)
@@ -901,7 +899,7 @@ func TestRemovedPeer(t *testing.T) {
 		talk(a, b, time.Second)
 		standIn := a.StandIn(b.key)
 		a.SetPeers(nil)
-		if _, err := a.WriteToUDPAddrPort([]byte("hello"), standIn); err == nil {
+		if err := a.Send([]byte("hello"), 5, standIn); err == nil {
 			t.Error("sent something to a peer that was removed")
 		}
 		b.SetPeers(nil)

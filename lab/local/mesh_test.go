@@ -4,6 +4,7 @@
 package local
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -292,23 +293,26 @@ func newMirror() *mirror {
 	return m
 }
 
-func (m *mirror) Write(packet []byte) (int, error) {
-	reflected := append([]byte(nil), packet...)
-	copy(reflected[12:16], packet[16:20])
-	copy(reflected[16:20], packet[12:16])
-	select {
-	case m.packets <- reflected:
-	default: // Drop it, like any network would.
+func (m *mirror) Write(packets [][]byte) error {
+	for _, packet := range packets {
+		reflected := bytes.Clone(packet)
+		copy(reflected[12:16], packet[16:20])
+		copy(reflected[16:20], packet[12:16])
+		select {
+		case m.packets <- reflected:
+		default: // Drop it, like any network would.
+		}
 	}
-	return len(packet), nil
+	return nil
 }
 
-func (m *mirror) Read(b []byte) (int, error) {
+func (m *mirror) Read(add func(size int) []byte) error {
 	select {
 	case packet := <-m.packets:
-		return copy(b, packet), nil
+		copy(add(len(packet)), packet)
+		return nil
 	case <-m.closed.Done():
-		return 0, os.ErrClosed
+		return os.ErrClosed
 	}
 }
 

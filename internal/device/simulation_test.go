@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -90,10 +91,14 @@ type fakeConn struct {
 	network *network
 	inbox   chan datagram
 	closed  chan struct{}
+	// next has left the inbox already, but didn't fit into the last series. It has no data if there
+	// is none like that.
+	next datagram
 
 	mu        sync.Mutex
 	address   netip.AddrPort
 	unplugged bool
+	sends     int // How many series were sent.
 }
 
 func (n *network) listen(address netip.AddrPort) *fakeConn {
@@ -135,24 +140,46 @@ func (c *fakeConn) inject(d datagram) {
 	}
 }
 
-func (c *fakeConn) ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error) {
-	select {
-	case d := <-c.inbox:
-		return copy(b, d.data), d.source, nil
-	case <-c.closed:
-		return 0, netip.AddrPort{}, net.ErrClosed
+// Receive returns as many datagrams together as Linux would.
+func (c *fakeConn) Receive(buffer []byte) (n, size int, source netip.AddrPort, err error) {
+	first := c.next
+	c.next = datagram{}
+	if len(first.data) == 0 {
+		select {
+		case first = <-c.inbox:
+		case <-c.closed:
+			return 0, 0, netip.AddrPort{}, net.ErrClosed
+		}
 	}
+	n = copy(buffer, first.data)
+	size, source = n, first.source
+	for n%size == 0 { // Nothing can follow a shorter one.
+		select {
+		case d := <-c.inbox:
+			if d.source != source || len(d.data) > size || n+len(d.data) > len(buffer) {
+				c.next = d
+				return n, size, source, nil
+			}
+			n += copy(buffer[n:], d.data)
+		default:
+			return n, size, source, nil
+		}
+	}
+	return n, size, source, nil
 }
 
-func (c *fakeConn) WriteToUDPAddrPort(b []byte, destination netip.AddrPort) (int, error) {
+func (c *fakeConn) Send(series []byte, size int, destination netip.AddrPort) error {
 	c.mu.Lock()
 	source, unplugged := c.address, c.unplugged
+	c.sends++
 	c.mu.Unlock()
 	if unplugged {
-		return 0, errors.New("network is unreachable")
+		return errors.New("network is unreachable")
 	}
-	c.network.deliver(datagram{source: source, destination: destination, data: bytes.Clone(b), sent: time.Now()})
-	return len(b), nil
+	for data := range slices.Chunk(series, size) {
+		c.network.deliver(datagram{source: source, destination: destination, data: bytes.Clone(data), sent: time.Now()})
+	}
+	return nil
 }
 
 func (c *fakeConn) Close() error { close(c.closed); return nil }
@@ -162,6 +189,7 @@ type fakeTUN struct {
 	outgoing chan []byte // Packets that the system sends into the tunnel.
 	incoming chan []byte // Packets that came out of it.
 	closed   chan struct{}
+	batch    sync.Mutex // Held while packets are added that the device should read together.
 }
 
 func newFakeTUN() *fakeTUN {
@@ -172,18 +200,31 @@ func newFakeTUN() *fakeTUN {
 	}
 }
 
-func (t *fakeTUN) Read(b []byte) (int, error) {
+// Read returns all packets that are waiting.
+func (t *fakeTUN) Read(add func(size int) []byte) error {
 	select {
 	case packet := <-t.outgoing:
-		return copy(b, packet), nil
+		copy(add(len(packet)), packet)
 	case <-t.closed:
-		return 0, os.ErrClosed
+		return os.ErrClosed
+	}
+	t.batch.Lock()
+	defer t.batch.Unlock()
+	for {
+		select {
+		case packet := <-t.outgoing:
+			copy(add(len(packet)), packet)
+		default:
+			return nil
+		}
 	}
 }
 
-func (t *fakeTUN) Write(packet []byte) (int, error) {
-	t.incoming <- bytes.Clone(packet)
-	return len(packet), nil
+func (t *fakeTUN) Write(packets [][]byte) error {
+	for _, packet := range packets {
+		t.incoming <- bytes.Clone(packet)
+	}
+	return nil
 }
 
 func (t *fakeTUN) Close() error { close(t.closed); return nil }

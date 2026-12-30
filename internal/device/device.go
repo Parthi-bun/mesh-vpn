@@ -3,11 +3,14 @@
 //
 // Three goroutines do the work, and timers start short-lived ones:
 //
-//	TUN device  -> encryptOutgoing    -> network
-//	network     -> receiveDatagrams   -> TUN device
+//	TUN device  ->   carryOutgoing    -> network
+//	network     ->   carryIncoming    -> TUN device
 //	                      |
 //	                      v
 //	               processHandshakes  -> network
+//
+// Packets travel in batches. A system call takes about as long as encrypting a packet, and one is
+// enough for many of them.
 //
 // Handshakes have their own goroutine because their public-key operations are
 // slow. The queue in front of it is bounded, so a flood of handshake messages
@@ -19,7 +22,6 @@
 package device
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -32,32 +34,32 @@ import (
 	"meshvpn/internal/allowedips"
 	"meshvpn/internal/noise"
 	"meshvpn/internal/packet"
-	"meshvpn/internal/pq"
 	"meshvpn/internal/wire"
 )
 
 const (
-	// maxDatagramSize is more than any UDP datagram or IP packet can hold.
-	maxDatagramSize = 1 << 16
-
 	// minMTU is the smallest packet size that every IPv4 host must accept.
 	minMTU = 576
 	// maxMTU leaves room for the headers around the largest encrypted packet.
 	maxMTU = 1<<16 - 1 - 40 - 8 - wire.TransportOverhead
 )
 
-// TUN is the side of the tunnel that faces the operating system. Every call to
-// Read and Write handles one IP packet.
+// TUN is the side of the tunnel that faces the operating system.
 type TUN interface {
-	Read(packet []byte) (int, error)
-	Write(packet []byte) (int, error)
+	// Read waits for IP packets. For each one, it calls add with the packet's size, and copies the
+	// packet to where add says. That place is only valid until the next call of add.
+	Read(add func(size int) []byte) error
+	// Write delivers IP packets, and may overwrite them. If there is an error, the others are
+	// delivered nevertheless. Several goroutines may call it at once.
+	Write(packets [][]byte) error
 	Close() error
 }
 
-// Conn is the side of the tunnel that faces the network. [net.UDPConn] is one.
+// Conn is the side of the tunnel that faces the network. [udp.Socket] is one, and explains what a
+// series of datagrams is.
 type Conn interface {
-	ReadFromUDPAddrPort(b []byte) (n int, source netip.AddrPort, err error)
-	WriteToUDPAddrPort(b []byte, destination netip.AddrPort) (int, error)
+	Send(series []byte, size int, destination netip.AddrPort) error
+	Receive(buffer []byte) (n, size int, source netip.AddrPort, err error)
 	Close() error
 }
 
@@ -280,8 +282,8 @@ func (d *Device) Run(ctx context.Context) error {
 		<-running.Done()
 		closeErr = errors.Join(d.tun.Close(), d.conn.Close())
 	})
-	loops.Go(func() { stop(d.encryptOutgoing()) })
-	loops.Go(func() { stop(d.receiveDatagrams()) })
+	loops.Go(func() { stop(d.carryOutgoing()) })
+	loops.Go(func() { stop(d.carryIncoming()) })
 	loops.Go(func() { d.processHandshakes(running) })
 	d.setRunning(true)
 
@@ -307,126 +309,12 @@ func (d *Device) setRunning(running bool) {
 	}
 }
 
-// owner returns the peer that a packet has to go to, or nil if there is none.
-func (d *Device) owner(data []byte) *peer {
+// owns reports whether a packet has to go to a certain peer.
+func (d *Device) owns(p *peer, data []byte) bool {
 	header, err := packet.Parse(data)
 	if err != nil {
-		return nil
+		return false
 	}
-	p, _ := d.peers.Load().routes.Lookup(header.Destination)
-	return p
-}
-
-// encryptOutgoing sends every packet that the operating system routes into the
-// tunnel to the peer that owns its destination.
-func (d *Device) encryptOutgoing() error {
-	buffer := make([]byte, maxDatagramSize)
-	for {
-		n, err := d.tun.Read(buffer)
-		if err != nil {
-			return fmt.Errorf("read from tunnel device: %w", err)
-		}
-		header, err := packet.Parse(buffer[:n])
-		if err != nil {
-			d.log.Debug("dropped outgoing packet", "reason", err)
-			continue
-		}
-		p, ok := d.peers.Load().routes.Lookup(header.Destination)
-		if !ok {
-			d.log.Debug("dropped outgoing packet", "reason", "no peer has this address", "destination", header.Destination)
-			continue
-		}
-		if d.filter != nil && !d.filter.Outgoing(p.publicKey, buffer[:n]) {
-			p.log.Debug("dropped outgoing packet", "reason", "refused by filter", "destination", header.Destination)
-			continue
-		}
-		p.sendPacket(buffer[:n])
-	}
-}
-
-// receiveDatagrams decrypts transport messages and queues handshake messages.
-func (d *Device) receiveDatagrams() error {
-	buffer := make([]byte, maxDatagramSize)
-	for {
-		n, source, err := d.conn.ReadFromUDPAddrPort(buffer)
-		if err != nil {
-			return fmt.Errorf("read from network: %w", err)
-		}
-		// A dual-stack socket reports IPv4 senders as IPv4-mapped IPv6 addresses.
-		source = netip.AddrPortFrom(source.Addr().Unmap(), source.Port())
-		d.receiveDatagram(buffer[:n], source)
-	}
-}
-
-// receiveDatagram handles one datagram. It may overwrite it.
-func (d *Device) receiveDatagram(datagram []byte, source netip.AddrPort) {
-	kind, err := wire.Classify(datagram)
-	if err != nil {
-		d.log.Debug("dropped datagram", "source", source, "reason", err)
-		return
-	}
-	if kind == wire.TypeTransport {
-		d.receiveTransport(datagram, source)
-		return
-	}
-	d.queueHandshake(handshakeMessage{kind: kind, datagram: bytes.Clone(datagram), source: source})
-}
-
-func (d *Device) queueHandshake(message handshakeMessage) {
-	select {
-	case d.handshakes <- message:
-	default:
-		d.log.Debug("dropped handshake message", "source", message.source, "reason", "queue is full")
-	}
-}
-
-// receiveTransport decrypts a transport message in place and passes the packet in
-// it to the operating system.
-func (d *Device) receiveTransport(datagram []byte, source netip.AddrPort) {
-	message, err := wire.ParseTransport(datagram)
-	if err != nil {
-		return
-	}
-	s := d.indices.session(message.Receiver)
-	if s == nil {
-		d.log.Debug("dropped transport message", "source", source, "reason", "unknown session")
-		return
-	}
-	plaintext, err := s.open(message)
-	if err != nil {
-		s.peer.log.Debug("dropped transport message", "source", source, "reason", err)
-		return
-	}
-	if s.control {
-		// A control session can never deliver IP, even after the peer
-		// has established a data session. Keep KEM work off the data path.
-		if len(plaintext) == pq.OfferSize || len(plaintext) == pq.AnswerSize {
-			d.queueHandshake(handshakeMessage{control: s, datagram: bytes.Clone(plaintext), source: source})
-		}
-		return
-	}
-	isKeepalive := len(plaintext) == 0
-	s.peer.receivedTransport(s, source, len(datagram), !isKeepalive)
-	if isKeepalive {
-		return
-	}
-
-	header, err := packet.Parse(plaintext)
-	if err != nil {
-		s.peer.log.Debug("dropped incoming packet", "reason", err)
-		return
-	}
-	// The peer has proven who it is, but not that it may use this address.
-	if owner, ok := d.peers.Load().routes.Lookup(header.Source); !ok || owner != s.peer {
-		s.peer.log.Debug("dropped incoming packet", "reason", "source address isn't allowed", "address", header.Source)
-		return
-	}
-	packet := plaintext[:header.Length]
-	if d.filter != nil && !d.filter.Incoming(s.peer.publicKey, packet) {
-		s.peer.log.Debug("dropped incoming packet", "reason", "refused by filter", "address", header.Source)
-		return
-	}
-	if _, err := d.tun.Write(packet); err != nil {
-		s.peer.log.Debug("dropped incoming packet", "reason", err)
-	}
+	owner, ok := d.peers.Load().routes.Lookup(header.Destination)
+	return ok && owner == p
 }

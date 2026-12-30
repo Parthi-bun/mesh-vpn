@@ -743,12 +743,12 @@ type expiringConn struct {
 	expired bool
 }
 
-func (c *expiringConn) WriteToUDPAddrPort(b []byte, destination netip.AddrPort) (int, error) {
-	if wire.Type(b[0]) == wire.TypeTransport && !c.expired {
+func (c *expiringConn) Send(series []byte, size int, destination netip.AddrPort) error {
+	if wire.Type(series[0]) == wire.TypeTransport && !c.expired {
 		c.expired = true
 		c.expire()
 	}
-	return c.fakeConn.WriteToUDPAddrPort(b, destination)
+	return c.fakeConn.Send(series, size, destination)
 }
 
 // TestSessionExpiresWhileSending has the session end between two packets that were waiting for
@@ -1115,7 +1115,7 @@ func FuzzReceive(f *testing.F) {
 		if kind, err := wire.Classify(data); err == nil && (kind == wire.TypeInitiation || kind == wire.TypeResponse) {
 			stamper.Stamp(data)
 		}
-		d.receiveDatagram(data, source)
+		d.Receive(data, source)
 		select {
 		case message := <-d.handshakes:
 			d.processHandshake(message, guard)
