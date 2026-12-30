@@ -15,12 +15,14 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"time"
 )
 
-// lockDir belongs to the system, which empties it when the computer starts.
-var lockDir = "/var/run"
+// lockDir is in a place that the system empties when the computer starts. If meshd runs as a service, the
+// directory belongs to its user.
+var lockDir = "/var/run/meshvpn"
 
 // Protect makes sure that packets for the address, and those from and to the network around it, only
 // take one interface, which must exist already. It fails if another process does the same for this
@@ -104,6 +106,9 @@ func shell(ctx context.Context, script string, args []string) *exec.Cmd {
 // file stays, because a new one with the same name would have a lock of its own. If root uses the
 // directory of a service, a link in there must not lead to a file anywhere else.
 func acquire(path string) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err

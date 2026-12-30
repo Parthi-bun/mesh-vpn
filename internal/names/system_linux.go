@@ -64,5 +64,10 @@ func inMainNamespace() (bool, error) {
 		return false, err
 	}
 	main, err := os.Readlink("/proc/1/ns/net")
+	if errors.Is(err, os.ErrPermission) {
+		// Only root may look. If somebody else may create a tunnel, a service manager has started this
+		// process, and has left it in its own namespace.
+		return true, nil
+	}
 	return own == main, err
 }

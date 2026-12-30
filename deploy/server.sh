@@ -27,13 +27,9 @@ if [ $# -lt 2 ] || [ $# -gt 3 ]; then
 	fail "usage: deploy/server.sh [-copy FILE] USER@COMPUTER PUBLIC_KEY [NAME[:PORT]]"
 fi
 readonly login=$1 key=$2 copy
-
-# A server that already runs would stop if one of these was wrong.
 host=${3:-$(ssh -T -G "$login" | awk '$1 == "hostname" { print $2 }')}
-[[ $host == *:* ]] || host+=:443
-[[ $key =~ ^[A-Za-z0-9+/]{43}=$ ]] || fail "$key isn't a public key"
-[[ $host =~ ^[A-Za-z0-9.-]+:[0-9]{1,5}$ ]] || fail "$host isn't a name or an IPv4 address with a port"
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# These become part of a command on the other computer. install.sh looks at them more closely.
+[[ $key$host =~ ^[A-Za-z0-9+/=:.-]+$ ]] || fail "$key or $host contains something unexpected"
 
 processor=$(ssh "$login" uname -m)
 case $processor in
@@ -44,15 +40,15 @@ esac
 
 files=$(mktemp -d)
 trap 'rm -rf "$files"' EXIT
-CGO_ENABLED=0 GOOS=linux GOARCH=$architecture go build -trimpath -o "$files/" ./cmd/mesh-control ./cmd/meshd ./cmd/meshctl
-cp deploy/install.sh deploy/*.service "$files/"
-printf 'ADMIN=%s\nHOST=%s\n' "$key" "$host" >"$files/mesh-control.env"
+"$(dirname "${BASH_SOURCE[0]}")/package.sh" linux "$architecture" "$files/programs.tar.gz"
 if [ -n "$copy" ]; then
 	cp "$copy" "$files/copy.tar.gz"
 fi
 
-# The files travel as the input of a single command, so one login is enough. The first two settings
-# leave out the attributes that macOS gives to files, which mean nothing there.
-COPYFILE_DISABLE=1 tar --no-xattrs -C "$files" -c . | ssh -C "$login" '
-	files=$(mktemp -d) && trap "rm -rf $files" EXIT && tar -C "$files" -x && cd "$files" &&
-	if [ "$(id -u)" = 0 ]; then sh install.sh; else sudo sh install.sh; fi'
+# The files travel as the input of a single command, so one login is enough. The key and the name are
+# filled in here, and everything with a backslash there.
+# shellcheck disable=SC2029
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$files" -c . | ssh "$login" "
+	files=\$(mktemp -d) && trap 'rm -rf \"\$files\"' EXIT && cd \"\$files\" && tar -x && tar -xzf programs.tar.gz &&
+	if [ -e copy.tar.gz ]; then mv copy.tar.gz mesh-vpn/; fi &&
+	if [ \"\$(id -u)\" = 0 ]; then mesh-vpn/install.sh $key $host; else sudo mesh-vpn/install.sh $key $host; fi"

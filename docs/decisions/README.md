@@ -18,3 +18,4 @@ Each file covers one choice that shapes the code: what was chosen, what else was
 14. [Starting over after a move](0014-starting-over-after-a-move.md)
 15. [A DNS server for nothing but the mesh](0015-a-dns-server-for-the-mesh.md)
 16. [Batches that can't overtake each other](0016-batches-in-lanes.md)
+17. [A service without root](0017-a-service-without-root.md)

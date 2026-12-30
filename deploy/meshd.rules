@@ -1,0 +1,11 @@
+// The names of the members of a mesh work through systemd-resolved, which only listens to root. This
+// lets the service change the four settings that it needs, although it doesn't run as root.
+polkit.addRule(function (action, subject) {
+	var settings = ["dns-servers", "domains", "default-route", "dns-over-tls"];
+	var allowed = settings.some(function (setting) {
+		return action.id == "org.freedesktop.resolve1.set-" + setting;
+	});
+	if (subject.user == "meshd" && allowed) {
+		return polkit.Result.YES;
+	}
+});

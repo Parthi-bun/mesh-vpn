@@ -30,7 +30,7 @@ bin/meshctl admin connect mesh://control.example.com:443/...
 
 The next step is to [invite nodes](../README.md#a-mesh). The server doesn't run as root, and can only change files in its own directory. `ssh root@203.0.113.5 journalctl -u mesh-control` shows what it logs.
 
-**Updating:** run `server.sh` again, with the same public key and name. Both are in `/etc/default/mesh-control` on the server. Connections between nodes go on meanwhile, except for those through the relay, which pause for a moment. The rest of the system needs updates as well. On Debian and Ubuntu, the package `unattended-upgrades` installs the important ones by itself.
+**Updating:** run `server.sh` again, with the same public key and name. Both are in `/etc/default/mesh-control` on the server. Connections between nodes go on meanwhile, except for those through the relay, which pause for a moment. If the server is a member of the mesh as well, others need up to 15 seconds to notice that it has restarted. All VPNs with WireGuard's protocol have this pause. The rest of the system needs updates as well. On Debian and Ubuntu, the package `unattended-upgrades` installs the important ones by itself.
 
 ## The server as a member
 
@@ -46,9 +46,23 @@ sudo meshctl up
 sudo systemctl enable --now meshd
 ```
 
-`meshd.service` also works on any other Linux computer with the programs in `/usr/local/bin`.
+Both commands do the same, except that the service has [far fewer rights](../docs/decisions/0017-a-service-without-root.md). The first one starts `meshd` as root, which is meant for trying things out. The service takes over from it, and runs as a user of its own that can change the settings of the network, and nothing else. More options for it, such as `OPTIONS="-metrics 127.0.0.1:9586"`, go into `/etc/default/meshd`.
 
-Everybody on the internet can try to break into this computer, so leave it out of `from` in the [rules](../README.md#a-mesh). The other members can still connect to it, but it can't connect to them. This matters because you can't cut it off like a stolen laptop: revocations reach the nodes through the server, and whoever controls it could hold back its own.
+Everybody on the internet can try to break into the server, so leave it out of `from` in the [rules](../README.md#a-mesh). The other members can still connect to it, but it can't connect to them. This matters because you can't cut it off like a stolen laptop: revocations reach the nodes through the server, and whoever controls it could hold back its own.
+
+## Other computers with Linux
+
+The service also works on any other computer with `systemd`. This builds everything that belongs to it, here for an Intel or AMD processor:
+
+```bash
+deploy/package.sh linux amd64 mesh-vpn.tar.gz
+```
+
+Then on that computer, before the two commands above:
+
+```bash
+tar -xzf mesh-vpn.tar.gz && sudo mesh-vpn/install.sh
+```
 
 ## Keeping a copy
 

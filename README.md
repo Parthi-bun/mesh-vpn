@@ -306,8 +306,8 @@ They are at `http://127.0.0.1:9586/metrics`, and everybody who can reach that ad
 - The mesh is IPv4 only. The tunnels between nodes can use IPv6.
 - The mesh needs addresses that no network around you uses. In a Wi-Fi that does, you can't reach its router or its DNS server while the VPN is on, and `meshctl status` shows a warning. Meshes have `10.90.0.0/16` unless you choose something else with `meshctl admin init -network`.
 - There is one relay, in the coordination server. Far away from it, relayed connections are slow.
-- Nodes don't start by themselves after a reboot. Run `meshctl up`, or have a service manager run `meshd -state /var/lib/meshvpn`, as [deploy/meshd.service](deploy/meshd.service) does. On macOS, the directory is `/var/db/meshvpn`.
-- On Linux, names need `systemd-resolved`. Programs that don't ask the system for names, such as some browsers, may not find them. [Decision record 15](docs/decisions/0015-a-dns-server-for-the-mesh.md) has the details.
+- After a reboot, only nodes that are [installed as a service](deploy/README.md#other-computers-with-linux) start by themselves. That works on Linux with `systemd`. On all others, run `meshctl up` again.
+- On Linux, names need `systemd-resolved`, and with the service also polkit 0.106 or later. Ubuntu 22.04 has an older one. Programs that don't ask the system for names, such as some browsers, may not find them. [Decision record 15](docs/decisions/0015-a-dns-server-for-the-mesh.md) has the details.
 - Clocks have to be roughly right, and must not go back. Peers ignore handshakes that seem to be older than the last one, as WireGuard always does.
 - On a computer with several addresses, packets leave from the one that the routing table prefers, even if the peer has called another.
 - In the configuration of a single tunnel, endpoints must be IP addresses, not host names, and `FwMark` isn't supported. There is no equivalent of `wg-quick`: you assign addresses and routes yourself. Routing all traffic through the tunnel (`0.0.0.0/0`) needs a separate route to the peer's endpoint, or the encrypted packets would enter the tunnel again.

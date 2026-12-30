@@ -7,13 +7,54 @@ StartLimitIntervalSec=0
 ConditionPathExists=/var/lib/meshvpn/identity.json
 
 [Service]
+# This file may contain more options for meshd, such as OPTIONS="-metrics 127.0.0.1:9586".
+EnvironmentFile=-/etc/default/meshd
 # If the VPN was started with "meshctl up", this one takes over. Otherwise it would come back after
-# "meshctl down". The hyphen means that it is no problem if there is nothing to stop.
-ExecStartPre=-/usr/local/bin/meshctl down
-ExecStart=/usr/local/bin/meshd -state /var/lib/meshvpn
+# "meshctl down". Until then, meshd ran as root, and what it has written belongs to root. The plus
+# sign has these two commands run as root as well. The hyphen means that it is no problem if there
+# is nothing to stop.
+ExecStartPre=-+/usr/local/bin/meshctl down
+ExecStartPre=+/bin/chown -Rh meshd: /var/lib/meshvpn
+ExecStart=/usr/local/bin/meshd -state /var/lib/meshvpn $OPTIONS
 # "meshctl down" stops it for good, but a crash doesn't.
 Restart=on-failure
 RestartSec=2
+
+# It has a user of its own, which can only change its own directories. Of everything that root may
+# do, it needs a single thing: to change the settings of the network.
+User=meshd
+StateDirectory=meshvpn
+StateDirectoryMode=0700
+RuntimeDirectory=meshvpn
+UMask=0077
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+# The internet, the settings of the network, and systemd-resolved.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# meshd starts nft and resolvectl, and those of some systems may try more than others do. If something
+# is forbidden, they get an error instead of being killed.
+SystemCallErrorNumber=EPERM
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectProc=noaccess
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
 
 [Install]
 WantedBy=multi-user.target
