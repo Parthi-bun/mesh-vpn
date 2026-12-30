@@ -42,14 +42,19 @@ func (o *offload) enable(conn *net.UDPConn) error {
 	}
 	var failure error
 	err = raw.Control(func(fd uintptr) {
-		// The usual options would stop at a limit that is meant for programs without special
-		// permissions. Linux doubles both sizes, for what it stores along with the packets.
-		failure = errors.Join(
-			unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_SNDBUFFORCE, sendBufferSize),
-			unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUFFORCE, receiveBufferSize))
-		if errors.Is(failure, unix.EPERM) {
-			failure = nil // This only happens in tests, because the tunnel needs the same permission.
+		// The usual options stop at a limit that is meant for programs without special permissions. In a
+		// container of an ordinary user, these are the only ones that work. Linux doubles all sizes, for
+		// what it stores along with the packets.
+		set := func(force, usual, size int) error {
+			err := unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, force, size)
+			if errors.Is(err, unix.EPERM) {
+				err = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, usual, size)
+			}
+			return err
 		}
+		failure = errors.Join(
+			set(unix.SO_SNDBUFFORCE, unix.SO_SNDBUF, sendBufferSize),
+			set(unix.SO_RCVBUFFORCE, unix.SO_RCVBUF, receiveBufferSize))
 		// Without these options, as before Linux 5.0, every series consists of a single datagram.
 		if _, err := unix.GetsockoptInt(int(fd), unix.SOL_UDP, unix.UDP_SEGMENT); err == nil {
 			o.control = controlMessage(unix.SOL_UDP, unix.UDP_SEGMENT, 2)
