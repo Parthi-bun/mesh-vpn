@@ -57,15 +57,15 @@ These are 25 moves of each kind, from the first of [six runs](https://github.com
 
 ## How fast is it?
 
-On Linux, a single TCP connection through this VPN is faster than one through `wireguard-go`, and on most processors also faster than one through the WireGuard in the kernel. That's the result of a test in which one computer plays both sides. Nobody has repeated it between two real ones yet. These are two of the six processors in the comparison, with four CPUs each:
+On Linux, a single TCP connection through this VPN is faster than one through `wireguard-go` or the WireGuard in the kernel, on all six processors that were tried. In that test, one computer plays both sides. Nobody has repeated it between two real ones yet. These are two of the processors, with four CPUs each:
 
-| | Intel Xeon Platinum 8573C | Arm Neoverse N2 |
+| | AMD EPYC 9V74 | Arm Neoverse N2 |
 |---|---|---|
-| WireGuard in the Linux kernel | 2.4 Gbit/s | 4.4 Gbit/s |
-| `wireguard-go` | 4.8 Gbit/s | 3.8 Gbit/s |
-| This VPN | 6.2 Gbit/s | 4.4 Gbit/s |
+| WireGuard in the Linux kernel | 2.0 Gbit/s | 4.4 Gbit/s |
+| `wireguard-go` | 5.4 Gbit/s | 3.8 Gbit/s |
+| This VPN | 7.7 Gbit/s | 4.5 Gbit/s |
 
-It started with about 1 Gbit/s. The biggest improvement was to have up to 45 packets share every system call and every trip through the network stack. Several goroutines encrypt at the same time, and still no packet can overtake another. [docs/performance.md](docs/performance.md) has the other processors, what each step brought, what didn't help, and where the time goes now.
+It started with less than 1 Gbit/s. The biggest improvement was to have up to 45 packets share every system call and every trip through the network stack. Several goroutines encrypt at the same time, and still no packet can overtake another. [docs/performance.md](docs/performance.md) has the other processors, what each step brought, what didn't help, and where the time goes now.
 
 ## Development
 

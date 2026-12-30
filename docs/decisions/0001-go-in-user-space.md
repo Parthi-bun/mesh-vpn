@@ -10,5 +10,5 @@
 
 **Consequences**
 
-- Every packet crosses between kernel and user space twice. As long as each of them did that alone, a connection was limited to about 1 Gbit/s. Now up to 45 cross together, and the tunnel is [faster than the kernel's WireGuard](../performance.md) on most of the processors that were tried.
+- Every packet crosses between kernel and user space twice. As long as each of them did that alone, a connection was limited to less than 1 Gbit/s. Now up to 45 cross together, and the tunnel is [faster than the kernel's WireGuard](../performance.md) on all processors that were tried, at least as long as one computer plays both sides.
 - Go can't promise that a key is gone from memory once it is dropped. The code drops references as soon as the protocol says so, and that is all it can do.
