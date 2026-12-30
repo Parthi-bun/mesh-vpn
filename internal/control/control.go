@@ -49,6 +49,9 @@ type Token [32]byte
 // String hides the token.
 func (Token) String() string { return "(secret)" }
 
+// GoString hides it from the %#v format, too.
+func (Token) GoString() string { return "(secret)" }
+
 // NewToken returns a random token.
 func NewToken() Token {
 	var token Token

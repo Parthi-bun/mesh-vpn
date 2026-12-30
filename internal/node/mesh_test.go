@@ -3,6 +3,7 @@ package node
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
@@ -43,6 +44,7 @@ const (
 type mesh struct {
 	*testing.T
 	admin       signed.PrivateKey
+	logs        logs
 	coordinator *coordinator.Coordinator
 	certificate tls.Certificate
 	server      control.Server
@@ -52,17 +54,26 @@ type mesh struct {
 func newMesh(t *testing.T) *mesh {
 	t.Helper()
 	m := &mesh{T: t, admin: signed.GenerateKey()}
+	m.logs.keepOut("the administrator's key", m.admin[:])
 	dir := t.TempDir()
 	var err error
-	m.coordinator, err = coordinator.Open(t.Context(), filepath.Join(dir, "mesh.db"), m.admin.Public(), slog.New(slog.DiscardHandler))
+	m.coordinator, err = coordinator.Open(t.Context(), filepath.Join(dir, "mesh.db"), m.admin.Public(), m.logs.logger())
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { m.coordinator.Close() })
+	t.Cleanup(func() {
+		m.coordinator.Close()
+		m.logs.check(t)
+	})
 	m.certificate, m.server.Fingerprint, err = coordinator.LoadCertificate(filepath.Join(dir, "key"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	serverKey, err := m.certificate.PrivateKey.(*ecdsa.PrivateKey).Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.logs.keepOut("the server's key", serverKey)
 	m.server.Host = "127.0.0.1:0"
 	m.serve(m.coordinator.Handler(m.server.Fingerprint))
 	return m
@@ -82,7 +93,7 @@ func (m *mesh) serve(handler http.Handler) {
 		Handler:     handler,
 		BaseContext: func(net.Listener) context.Context { return ctx }, // Ends relay connections.
 		TLSConfig:   &tls.Config{Certificates: []tls.Certificate{m.certificate}},
-		ErrorLog:    slog.NewLogLogger(slog.DiscardHandler, slog.LevelError),
+		ErrorLog:    slog.NewLogLogger(m.logs.logger().Handler(), slog.LevelDebug),
 	}
 	var serving sync.WaitGroup
 	serving.Go(func() { server.ServeTLS(listener, "", "") })
@@ -119,12 +130,14 @@ func (m *mesh) invite(name, address string) control.JoinKey {
 	if err := m.client().AddInvite(m.Context(), document); err != nil {
 		m.Fatal(err)
 	}
+	m.logs.keepOut("an invite's key", key[:])
 	return control.JoinKey{Server: m.server, Admin: m.admin.Public(), Invite: key}
 }
 
 // testNode is a member of the mesh, seen from the applications on it.
 type testNode struct {
 	*testing.T
+	logs    *logs
 	dir     string
 	address netip.Addr
 	tun     *fakeTUN
@@ -149,10 +162,16 @@ func newDir(t *testing.T) string {
 // join adds a node to the mesh and starts it.
 func (m *mesh) join(name, address string) *testNode {
 	m.Helper()
-	n := &testNode{T: m.T, dir: newDir(m.T), address: netip.MustParsePrefix(address).Addr()}
+	n := &testNode{T: m.T, logs: &m.logs, dir: newDir(m.T), address: netip.MustParsePrefix(address).Addr()}
 	if err := Join(m.Context(), n.dir, m.invite(name, address)); err != nil {
 		m.Fatal(err)
 	}
+	i, err := readIdentity(n.dir)
+	if err != nil {
+		m.Fatal(err)
+	}
+	m.logs.keepOut("a node's key", i.PrivateKey)
+	m.logs.keepOut("a node's token", i.Token)
 	n.start()
 	return n
 }
@@ -161,19 +180,10 @@ func (m *mesh) join(name, address string) *testNode {
 func (n *testNode) start() {
 	n.Helper()
 	n.tun, n.moves = newFakeTUN(), make(chan time.Duration)
+	config := n.config(n.tun)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() {
-		done <- Run(ctx, Config{
-			Dir:          n.dir,
-			MTU:          1420,
-			OpenTUN:      func(netip.Prefix) (device.TUN, error) { return n.tun, nil },
-			SetMembers:   func(members map[string]netip.Addr) { n.members.Store(&members) },
-			WatchNetwork: n.watchNetwork,
-			TimeAsleep:   func() time.Duration { return time.Duration(n.asleep.Load()) },
-			Log:          slog.New(slog.DiscardHandler),
-		})
-	}()
+	go func() { done <- Run(ctx, config) }()
 	n.stop = sync.OnceFunc(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -181,6 +191,18 @@ func (n *testNode) start() {
 		}
 	})
 	n.Cleanup(n.stop)
+}
+
+func (n *testNode) config(tun *fakeTUN) Config {
+	return Config{
+		Dir:          n.dir,
+		MTU:          1420,
+		OpenTUN:      func(netip.Prefix) (device.TUN, error) { return tun, nil },
+		SetMembers:   func(members map[string]netip.Addr) { n.members.Store(&members) },
+		WatchNetwork: n.watchNetwork,
+		TimeAsleep:   func() time.Duration { return time.Duration(n.asleep.Load()) },
+		Log:          n.logs.logger(),
+	}
 }
 
 func (n *testNode) watchNetwork(ctx context.Context, changed func(slept time.Duration)) error {
@@ -359,7 +381,7 @@ func TestLegacyClaim(t *testing.T) {
 	t.Parallel()
 	m := newMesh(t)
 	key := m.invite("old", "10.90.0.1/16")
-	old := &testNode{T: t, dir: newDir(t), address: netip.MustParseAddr("10.90.0.1")}
+	old := &testNode{T: t, logs: &m.logs, dir: newDir(t), address: netip.MustParseAddr("10.90.0.1")}
 	i, err := prepareIdentity(old.dir, key)
 	if err != nil {
 		t.Fatal(err)
@@ -568,7 +590,7 @@ func TestRevoked(t *testing.T) {
 	t.Parallel()
 	m := newMesh(t)
 	key := m.invite("laptop", "10.90.0.1/16")
-	laptop := &testNode{T: t, dir: newDir(t), address: netip.MustParseAddr("10.90.0.1")}
+	laptop := &testNode{T: t, logs: &m.logs, dir: newDir(t), address: netip.MustParseAddr("10.90.0.1")}
 	if err := Join(t.Context(), laptop.dir, key); err != nil {
 		t.Fatal(err)
 	}
@@ -711,7 +733,7 @@ func TestTypoInJoinKey(t *testing.T) {
 func TestNoMemory(t *testing.T) {
 	t.Parallel()
 	m := newMesh(t)
-	n := &testNode{T: t, dir: newDir(t), address: netip.MustParseAddr("10.90.0.1")}
+	n := &testNode{T: t, logs: &m.logs, dir: newDir(t), address: netip.MustParseAddr("10.90.0.1")}
 	if err := Join(t.Context(), n.dir, m.invite("laptop", "10.90.0.1/16")); err != nil {
 		t.Fatal(err)
 	}
