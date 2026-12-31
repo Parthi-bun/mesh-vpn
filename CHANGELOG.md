@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.1.1
+
+This version corrects mistakes in v0.1.0. An [update](https://github.com/Parthi-bun/mesh-vpn/blob/v0.1.1/deploy/README.md#updating) changes nothing about a mesh that exists, and members with both versions can talk to each other.
+
+- **Failures no longer go unnoticed.** An update could end the VPN, and a backup could leave the server off, although both reported success. Now `install.sh`, `systemctl start` and `deploy/backup.sh` wait until the service does its work, and fail if it doesn't.
+- **An installation leaves nothing half done.** The new programs only replace the old ones once all of them are complete.
+- **`meshctl` doesn't trust `meshd`.** Somebody who had broken into the service could have made root's `meshctl` use up all memory, or sent commands to the terminal.
+- **The metrics count correctly.** With a lot of traffic, handshakes without an answer were missing. Packets counted as lost that only had to wait for the relay.
+- **`meshctl up` refuses options that would have no effect,** because the VPN is on already.
+- **Everybody can build the same programs,** whatever Go is set to on their computer.
+- **The documents** explain what somebody can do with a stolen join key, what else the server can see, and how a member joins again.
+
+Nobody outside this project has audited it, so don't use it where your safety depends on it. The [threat model](https://github.com/Parthi-bun/mesh-vpn/blob/v0.1.1/docs/threat-model.md) says what it protects from.
+
+To see that GitHub has built an archive from this repository, run:
+
+```bash
+gh attestation verify mesh-vpn-linux-amd64.tar.gz --repo Parthi-bun/mesh-vpn
+```
+
 ## v0.1.0
 
 The first release.
