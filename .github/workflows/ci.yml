@@ -71,6 +71,10 @@ jobs:
           go build -C tools -o "$RUNNER_TEMP/staticcheck" honnef.co/go/tools/cmd/staticcheck
           go vet -tags lab ./cmd/... ./internal/... ./lab/local
           "$RUNNER_TEMP/staticcheck" -tags lab ./cmd/... ./internal/... ./lab/local
+      - name: Known vulnerabilities in what only macOS uses
+        run: |
+          go build -C tools -o "$RUNNER_TEMP/govulncheck" golang.org/x/vuln/cmd/govulncheck
+          "$RUNNER_TEMP/govulncheck" ./cmd/... ./internal/...
       - name: Unit tests
         run: go test -race ./...
       - name: This computer as a member of a mesh
