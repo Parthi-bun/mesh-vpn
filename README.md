@@ -33,7 +33,7 @@ That depends on how both sides reach the internet. Routers and providers differ 
 | **Symmetric** | | | | | | relay | relay |
 | **UDP blocked** | | | | | | | relay |
 
-18 of the 28 pairs connect directly, and the others use the relay. CI builds these networks with real packets and `nftables`, connects every pair many times, and fails if this table is wrong. With 40 ms for a round trip between two nodes, a direct path is typically in use after 0.1 to 0.13 seconds, and no packet gets lost on the way there. The first answer to a ping takes 0.3 to 0.5 seconds, because the nodes first have to agree on a post-quantum key. [docs/nat-matrix.md](docs/nat-matrix.md) has the measurements, and the prediction from before the code existed.
+18 of the 28 pairs connect directly, and the others use the relay. CI builds these networks with real packets and `nftables`, connects every pair many times, and fails if this table is wrong. With 40 ms for a round trip between two nodes, a direct path is typically in use after 0.1 to 0.13 seconds, and no packet gets lost on the way there. The first answer to a ping takes 0.3 to 0.5 seconds, because the nodes first have to agree on a post-quantum key. [docs/nat-matrix.md](docs/nat-matrix.md) has the measurements, and the prediction, which was written before any of the code that gets through a NAT.
 
 ## How fast is it?
 
@@ -62,7 +62,7 @@ flowchart TB
 ```
 
 1. **The administrator signs** who belongs to the mesh, and who may reach what. The key for that stays on their own computer. The server only passes the signatures on, and [every node checks them](docs/decisions/0008-untrusted-server.md).
-2. **The first packets take the relay,** which works from every network that allows HTTPS. Meanwhile, both nodes tell each other where they might be reached, and try all of these addresses. Once a [direct path](docs/decisions/0011-relay-first.md) works, packets take that.
+2. **The first packets take the relay,** which only needs TCP port 443, and so works from nearly every network. Meanwhile, both nodes tell each other where they might be reached, and try all of these addresses. Once a [direct path](docs/decisions/0011-relay-first.md) works, packets take that.
 3. **There are two handshakes.** The first one makes an ordinary WireGuard session, which carries nothing but a key exchange with ML-KEM-768. The new key goes into the second one, and only then does any traffic get through. [This repeats](docs/decisions/0012-two-handshakes.md) about every two minutes.
 4. **The receiver checks every packet** against the rules, so it doesn't matter [which program the sender runs](docs/decisions/0010-packet-filter.md).
 5. **When a laptop moves,** it notices that at once, tells the others through the relay, and looks for a new direct path. In the lab, a TCP connection [stands still for about a quarter of a second](docs/moving.md).
@@ -79,6 +79,7 @@ program → TUN device   → packet filter   → session         → path       
 - The mesh is IPv4 only. The tunnels between nodes can use IPv6.
 - The mesh needs addresses that no network around you uses. In a Wi-Fi that does, you can't reach its router or its DNS server while the VPN is on, and `meshctl status` shows a warning. Meshes have `10.90.0.0/16` unless you choose something else with `meshctl admin init -network`.
 - There is one relay, in the coordination server. Far away from it, relayed connections are slow.
+- Members need a connection of their own to port 443 of the server. In a network that only lets out a proxy, or where a firewall opens HTTPS connections to look inside, they can't reach it.
 - After a reboot, only nodes that run as a [service](#set-it-up) start by themselves. That works on Linux with `systemd`. On all others, run `meshctl up` again.
 - On Linux, names need `systemd-resolved`, and with the service also polkit 0.106 or later. Ubuntu 22.04 has an older one. Programs that don't ask the system for names, such as some browsers, may not find them. [Decision record 15](docs/decisions/0015-a-dns-server-for-the-mesh.md) has the details.
 - Clocks have to be roughly right, and must not go back. Peers ignore handshakes that seem to be older than the last one, as WireGuard always does.
@@ -122,7 +123,7 @@ Tell your own computer that address:
 meshctl admin connect mesh://control.example.com:443/...
 ```
 
-**4. Invite each member** on your own computer. This prints a join key, which works once and for a day:
+**4. Invite each member** on your own computer. This prints a join key, which works once and for a day. Whoever uses it first becomes this member, so send it in a way that nobody else can read:
 
 ```bash
 meshctl admin invite laptop

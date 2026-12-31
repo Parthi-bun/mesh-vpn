@@ -20,7 +20,7 @@ They can send whatever they like to a node, and to the server.
 
 - A node doesn't answer anybody who doesn't know its public key, and doesn't create a session for anybody but members ([test](../internal/device/device_test.go)).
 - During a flood, a node first has senders prove that they receive packets at their address, as WireGuard prescribes. Members can still connect ([test](../lab/cookies_test.go)).
-- Everything that reads messages from strangers is tested with [random ones](../lab/fuzz.sh). The code is written in Go, without `unsafe`, so a mistake there can end the program, but can't overwrite its memory.
+- Everything that reads messages from strangers is tested with [random ones](../lab/fuzz.sh). It is written in Go, without `unsafe`, so a mistake there can end the program, but can't overwrite its memory. Some of its libraries do use `unsafe`, above all the server's database.
 - The server refuses requests that are large, slow or numerous ([test](../internal/coordinator/coordinator_test.go)). With enough computers, somebody can keep it busy all the same. Then direct connections go on, but those through the relay don't, and there is no news about the mesh.
 - The server tells everybody their own address (STUN). With all headers, its answers are at most about twice as large as the questions, so it is of little use for flooding somebody else.
 
@@ -33,6 +33,7 @@ This can be the owner of a Wi-Fi, an internet provider, or anybody else who sees
 - A repeated packet is recognised, and a forged one doesn't move a connection elsewhere ([test](../internal/device/device_test.go)).
 - A Wi-Fi can tell computers to send it the packets for a certain address, or claim to know a name. Neither gets it packets that are meant for the mesh ([packets](decisions/0010-packet-filter.md), [names](decisions/0015-a-dns-server-for-the-mesh.md)).
 - They do see that this is WireGuard, which addresses talk to each other, when, and how much. They can block it. Connections then take the relay, which looks like a website, but isn't disguised as one.
+- While two members look for a direct path and keep it, their messages carry a label, which is always the same for these two. It doesn't say who they are. But somebody who can watch several networks sees that a laptop from one of them is now in another.
 
 ### Somebody who waits for a quantum computer
 
@@ -47,7 +48,8 @@ The server passes on what the administrator has signed. Nodes check every signat
 It can still do harm:
 
 - **It can keep back a decision.** The most serious case is a stolen laptop that the administrator has already revoked. Its access lasts until the other nodes hear of it.
-- It sees the names, tags and rules of the whole mesh, who is online, and from which address. Of those who need the relay, it also sees who talks to whom, when, and how much.
+- It sees the names, tags and rules of the whole mesh, who is online, and from which address.
+- It sees who talks to whom, and when that begins, because every connection [starts on the relay](decisions/0011-relay-first.md). For as long as it stays there, the server also sees how much they send.
 - It can stop working. Members that have a direct connection keep it.
 
 [Record 8](decisions/0008-untrusted-server.md) has the complete list, and the reasons.
@@ -62,6 +64,12 @@ This is any computer in the mesh with a virus on it.
 - It can have others send small packets to up to 32 addresses of its choice, about ten per second to each. Those inside the mesh are excluded ([record 11](decisions/0011-relay-first.md)).
 - It can send so much through the relay that others wait longer.
 
+### Somebody who gets hold of a join key
+
+Whoever uses a join key first becomes that member, with its name, its tags, and everything that the rules allow it. The key works once, and for 24 hours unless `meshctl admin invite -valid` says otherwise. So send it in a way that nobody else can read, for example with an encrypted messenger. If the computer that it was meant for can't join because the key has been used already, revoke the member at once.
+
+Together with whoever controls the server, a thief can even use a key that has expired ([record 8](decisions/0008-untrusted-server.md)).
+
 ### A thief, or somebody who has left
 
 The administrator revokes the member. All other nodes that are online drop their connections to it within seconds, whatever program runs on the stolen computer ([test](../internal/node/mesh_test.go)). Nodes that are offline do so once they reach the server again.
@@ -70,7 +78,9 @@ Until then, the thief has whatever access the computer had. Its key is in a file
 
 ### Another user of the same computer
 
-Files with keys are only readable by their owner, on nodes as well as on the server ([test](../internal/coordinator/coordinator_test.go)), and so is the socket through which `meshctl` talks to `meshd`. No log contains a key or a token, not even the detailed one ([test](../internal/node/logs_test.go)).
+**They can use the VPN.** The rules are about computers and not about their users, so every program on a member reaches what that member may reach, whoever has started it. The other way round, if the rules let others connect to a port of the member, any user can offer something there.
+
+They can't take over the member. Files with keys are only readable by their owner, on nodes as well as on the server ([test](../internal/coordinator/coordinator_test.go)), and so is the socket through which `meshctl` talks to `meshd`. The keys of members, server and administrator, join keys and tokens don't appear in any log, not even in the detailed one ([test](../internal/node/logs_test.go)).
 
 If somebody turns on the metrics, everybody who can reach their address can read them, without a password. They contain names of members and amounts of data.
 
@@ -99,4 +109,4 @@ GitHub builds the [releases](https://github.com/Parthi-bun/mesh-vpn/releases) fr
 
 ## If you find something
 
-Please don't publish a weakness right away. [Open an issue](https://github.com/Parthi-bun/mesh-vpn/issues) that says you have found one, but not what it is. Then we can talk about it in private.
+Please don't publish a weakness right away. [Open an issue](https://github.com/Parthi-bun/mesh-vpn/issues) that says you have found one, but not what it is. The answer there will say how to send the details in private.

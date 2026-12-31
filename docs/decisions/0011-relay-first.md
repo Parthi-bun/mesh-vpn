@@ -1,6 +1,6 @@
 # 11. Relay first, then a direct path
 
-**Decision:** The first packet to a peer always goes through a relay, which works from any network that allows HTTPS. Meanwhile, both nodes look for a direct path. Once a ping over it has been answered, packets take it. If it goes silent, they return to the relay.
+**Decision:** The first packet to a peer always goes through a relay, which works from nearly every network, because it only needs TCP port 443. Meanwhile, both nodes look for a direct path. Once a ping over it has been answered, packets take it. If it goes silent, they return to the relay.
 
 This happens in a layer of its own, `internal/paths`, below the WireGuard code. To the tunnel it looks like a UDP socket, and each peer has one fixed address there that never changes. The tunnel doesn't know that relays or NATs exist.
 
@@ -35,7 +35,7 @@ This happens in a layer of its own, `internal/paths`, below the WireGuard code. 
 **Consequences**
 
 - An SSH session survives when its direct path dies, when a home router restarts, and when the server restarts. In the lab, it pauses for about 3 seconds, and for up to 7 when the router restarts. Part of that is TCP, which waits longer after each attempt.
-- The relay's operator sees who talks to whom, when and how much, but not what. It could always refuse to serve. A direct path no longer depends on it, once found.
+- The relay's operator sees who talks to whom and when that begins, also for pairs that find a direct path right after that. For the others, it sees how much they send as well, but never what. It could always refuse to serve. A direct path no longer depends on it, once found.
 - Pairs that depend on the relay send WireGuard over TCP. If packets get lost between a node and the relay, everything behind them waits, and TCP inside the tunnel notices.
 - When the relay can't keep up with a node, it drops packets instead of storing them, as any router would. Otherwise the delay would grow without limit. All senders share the queue for a node, so a busy one can crowd out the others.
 - If the relay is gone as well, a node keeps trying the last addresses at which it has seen the peer. It also remembers one of them for the next start.

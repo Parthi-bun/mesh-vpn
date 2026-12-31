@@ -44,7 +44,7 @@ What to keep in mind:
 - **It's one connection between two members.** Nothing here says how the VPNs do with many.
 - **The members reach each other directly.** Nothing here is about the relay either. It still handles one datagram at a time, so it hasn't become faster.
 - **For small packets, `iperf3` can be the limit.** On the AMD EPYC 7763, 141,000 per second arrive without a VPN, and 154,000 through this one.
-- **During a transfer, the kernel answers pings faster,** in half to three quarters of the time. This VPN could do that as well, but [at the expense of throughput](#what-batches-cost-in-latency).
+- **During a transfer, the kernel answers pings faster.** Depending on the processor, it needs between 43% and 76% of the time. This VPN could do that as well, but [at the expense of throughput](#what-batches-cost-in-latency).
 
 ## How it is measured
 

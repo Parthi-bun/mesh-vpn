@@ -25,7 +25,7 @@ The server never sees the join key, so it can't use an invite itself.
 | Hide new members from others, or refuse to serve | Remove a member that a node knows |
 | Withhold a new policy, so that a stolen laptop keeps its access for longer, and its name as well, even if another computer has been given that | Change the policy, or bring back an older one |
 | See names, addresses, tags, rules, and when and from where nodes are online | See or change what is inside the tunnels |
-| Stop relaying, or see who talks to whom through the relay | Interrupt a direct connection that exists, because nodes [tell each other](0011-relay-first.md) where they are |
+| Stop relaying, or see who talks to whom, because every connection [starts on the relay](0011-relay-first.md) | Interrupt a direct connection that exists, because nodes tell each other where they are |
 | Tell a node a wrong external address, so that a new direct connection leads through a computer of its own | Read or change anything there either |
 | Accept a join key that has expired | Use an invite whose join key it doesn't have |
 
