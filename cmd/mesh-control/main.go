@@ -28,6 +28,7 @@ import (
 	"github.com/Parthi-bun/mesh-vpn/internal/metrics"
 	"github.com/Parthi-bun/mesh-vpn/internal/signed"
 	"github.com/Parthi-bun/mesh-vpn/internal/stun"
+	"github.com/Parthi-bun/mesh-vpn/internal/systemd"
 	"github.com/Parthi-bun/mesh-vpn/internal/version"
 )
 
@@ -103,6 +104,7 @@ func run(ctx context.Context, args []string) error {
 		return errors.Join(err, listener.Close(), c.Close())
 	}
 	log.Info("ready", "address", control.Server{Host: *host, Fingerprint: fingerprint})
+	systemd.Ready(log)
 
 	// If one of the two fails, the other has to stop as well.
 	ctx, stop := context.WithCancel(ctx)

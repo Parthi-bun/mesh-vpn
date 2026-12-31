@@ -64,6 +64,8 @@ type Config struct {
 	// MetricsAddress is where to serve the numbers in the status for Prometheus. It is an address of this
 	// computer, which may be the one in the mesh, and a port. If it is empty, there are none.
 	MetricsAddress string
+	// Started is called once the node runs and can be asked for its status. It may be nil.
+	Started func()
 	// WatchNetwork calls changed when this computer gets into another network or wakes up, until
 	// ctx is cancelled. If it is nil, the operating system is asked.
 	WatchNetwork WatchNetwork
@@ -122,6 +124,9 @@ func Run(ctx context.Context, config Config) error {
 	if config.SetMembers == nil {
 		config.SetMembers = func(map[string]netip.Addr) {}
 	}
+	if config.Started == nil {
+		config.Started = func() {}
+	}
 	unlock, err := lock(config.Dir)
 	if err != nil {
 		return err
@@ -151,6 +156,7 @@ func Run(ctx context.Context, config Config) error {
 	helpers.Go(func() { n.useRelay(ctx) })
 	helpers.Go(func() { n.savePaths(ctx) })
 	helpers.Go(func() { serveLocal(ctx, listener, n.log, n.status, stop) })
+	config.Started()
 	err = n.device.Run(ctx)
 	stop()
 	helpers.Wait()

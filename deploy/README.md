@@ -21,7 +21,7 @@ This builds the programs, copies them there, and starts the server now and after
 
 ## Updating
 
-On the server and on every member, install the newer programs as in the [first step](../README.md#set-it-up) of the README. Services that run already start again with them. For the server, you can also run `server.sh` again, with the same public key and name. Both are in `/etc/default/mesh-control` on the server.
+On the server and on every member, install the newer programs as in the [first step](../README.md#set-it-up) of the README. Services that run already start again with them. If one of them doesn't, or if something else goes wrong, `install.sh` says so and fails. For the server, you can also run `server.sh` again, with the same public key and name. Both are in `/etc/default/mesh-control` on the server.
 
 Connections between nodes go on meanwhile, except for those through the relay, which pause for a moment. If a member itself restarts, others need up to 15 seconds to notice that. All VPNs with WireGuard's protocol have this pause.
 
@@ -41,7 +41,11 @@ sudo meshctl up
 sudo systemctl enable --now meshd
 ```
 
-Both commands do the same, except that the service has [far fewer rights](../docs/decisions/0017-a-service-without-root.md). The first one starts `meshd` as root, which is meant for trying things out. The service takes over from it, and runs as a user of its own that can change the settings of the network, and nothing else. More options for it, such as `OPTIONS="-metrics 127.0.0.1:9586"`, go into `/etc/default/meshd`.
+Both commands do the same, except that the service has [far fewer rights](../docs/decisions/0017-a-service-without-root.md). The first one starts `meshd` as root, which is meant for trying things out. The service takes over from it, and runs as a user of its own that can change the settings of the network, and nothing else.
+
+`meshctl down` stops both, until the next reboot or `systemctl start`. Right after a crash, or if the service can't start, it finds nothing to stop, but systemd tries again every two seconds. Then use `sudo systemctl stop meshd`.
+
+More options for the services go into `/etc/default/meshd` and `/etc/default/mesh-control`, for example `OPTIONS="-metrics 127.0.0.1:9586"`. They count from the next start.
 
 Everybody on the internet can try to break into the server, so leave it out of `from` in the [rules](../README.md#set-it-up). The other members can still connect to it, but it can't connect to them. This matters because you can't cut it off like a stolen laptop: revocations reach the nodes through the server, and whoever controls it could hold back its own.
 
@@ -53,7 +57,7 @@ Nodes only trust a server that has the same key as before, so keep a copy of its
 deploy/backup.sh root@203.0.113.5 mesh-control.tar.gz
 ```
 
-Make a new copy after you have invited somebody. Keep the file secret, because whoever has it can pretend to be the server.
+Make a new copy after you have invited somebody. Keep the file secret, because whoever has it can pretend to be the server. If anything goes wrong, `backup.sh` fails, and an older copy stays as it is. It also fails if the new copy is complete, but the server hasn't started again.
 
 If the server is lost, set up a new one with the copy. The name has to lead to the new server, and the old one must be off:
 
@@ -68,3 +72,13 @@ meshctl admin connect mesh://control.example.com:443/...
 ```
 
 The server doesn't know nodes that have joined since the copy was made. They have to join again: use `meshctl admin revoke` and `meshctl admin invite` for each of them. Then stop the VPN there, delete `/var/lib/meshvpn` (on macOS, `/var/db/meshvpn`), and start it with the new join key.
+
+## Without systemd
+
+`install.sh` only starts the server with `systemd`. On anything else, start it in whatever way programs are started there, for example like this:
+
+```bash
+sudo mesh-control -admin PUBLIC_KEY -host control.example.com:443 -data /var/lib/mesh-control
+```
+
+It prints the address for `meshctl admin connect`, and keeps its key and its database in the directory after `-data`. As a user other than root, it needs a port of 1024 or above.

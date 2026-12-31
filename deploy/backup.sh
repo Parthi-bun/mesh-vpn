@@ -12,10 +12,21 @@ if [ $# -ne 2 ]; then
 fi
 readonly login=$1 file=$2
 
-# An older copy stays until the new one is complete.
-umask 077
-trap 'rm -f "$file.new"' EXIT
+fail() {
+	echo "$1" >&2
+	exit 1
+}
+
+# An older copy stays until there is a complete new one, which nobody else can read at any time.
+new=$(mktemp "$file.XXXXXX")
+trap 'rm -f "$new"' EXIT
 ssh "$login" '
-	save="systemctl stop mesh-control; tar -C /var/lib/private -cz mesh-control; result=\$?; systemctl start mesh-control; exit \$result"
-	if [ "$(id -u)" = 0 ]; then sh -c "$save"; else sudo sh -c "$save"; fi' >"$file.new"
-mv "$file.new" "$file"
+	save="systemctl stop mesh-control && tar -C /var/lib/private -cz mesh-control; result=\$?; systemctl start mesh-control; exit \$result"
+	if [ "$(id -u)" = 0 ]; then sh -c "$save"; else sudo sh -c "$save"; fi' >"$new" || fail "there is no new copy"
+for part in server.key mesh.db; do
+	tar -tzf "$new" "mesh-control/$part" >/dev/null || fail "there is no new copy, because $part is missing in what has arrived"
+done
+mv "$new" "$file"
+
+ssh "$login" systemctl is-active --quiet mesh-control ||
+	fail "the copy is complete, but the server doesn't run any more: journalctl --unit mesh-control says why"

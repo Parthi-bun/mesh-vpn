@@ -7,7 +7,10 @@ StartLimitIntervalSec=0
 ConditionPathExists=/var/lib/meshvpn/identity.json
 
 [Service]
+# meshd says when the VPN is on, so "systemctl start" can tell whether that has worked.
+Type=notify
 # This file may contain more options for meshd, such as OPTIONS="-metrics 127.0.0.1:9586".
+Environment=OPTIONS=
 EnvironmentFile=-/etc/default/meshd
 # If the VPN was started with "meshctl up", this one takes over. Otherwise it would come back after
 # "meshctl down". Until then, meshd ran as root, and what it has written belongs to root. The plus
@@ -16,9 +19,11 @@ EnvironmentFile=-/etc/default/meshd
 ExecStartPre=-+/usr/local/bin/meshctl down
 ExecStartPre=+/bin/chown -Rh meshd: /var/lib/meshvpn
 ExecStart=/usr/local/bin/meshd -state /var/lib/meshvpn $OPTIONS
-# "meshctl down" stops it for good, but a crash doesn't.
+# "meshctl down" stops it for good, but a crash doesn't. Without a mesh to join, there is no use in trying
+# again. meshd ends with this number then.
 Restart=on-failure
 RestartSec=2
+RestartPreventExitStatus=6
 
 # It has a user of its own, which can only change its own directories. Of everything that root may
 # do, it needs a single thing: to change the settings of the network.

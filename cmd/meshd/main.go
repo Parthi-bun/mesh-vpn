@@ -33,6 +33,7 @@ import (
 	"github.com/Parthi-bun/mesh-vpn/internal/metrics"
 	"github.com/Parthi-bun/mesh-vpn/internal/names"
 	"github.com/Parthi-bun/mesh-vpn/internal/node"
+	"github.com/Parthi-bun/mesh-vpn/internal/systemd"
 	"github.com/Parthi-bun/mesh-vpn/internal/tun"
 	"github.com/Parthi-bun/mesh-vpn/internal/udp"
 	"github.com/Parthi-bun/mesh-vpn/internal/version"
@@ -43,6 +44,10 @@ import (
 // packet: 40 bytes for IPv6, 8 for UDP and 32 for WireGuard.
 const defaultMTU = 1420
 
+// notConfigured is the exit status if this computer hasn't joined a mesh. The service doesn't try again then,
+// because only somebody with a join key can change that. For systemd, the number has this meaning as well.
+const notConfigured = 6
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -52,6 +57,9 @@ func main() {
 		}
 		// Several errors at once have a line each. But "meshctl up" only shows the last line of the log.
 		fmt.Fprintln(os.Stderr, "meshd:", strings.ReplaceAll(err.Error(), "\n", "; "))
+		if errors.Is(err, node.ErrNotJoined) {
+			os.Exit(notConfigured)
+		}
 		os.Exit(1)
 	}
 }
@@ -96,7 +104,8 @@ func run(ctx context.Context, args []string) error {
 		OpenTUN: func(address netip.Prefix) (device.TUN, error) {
 			return openMeshTUN(*name, *mtu, address, members, log)
 		},
-		Log: log,
+		Started: func() { systemd.Ready(log) },
+		Log:     log,
 	})
 }
 
@@ -180,6 +189,7 @@ func runAlone(ctx context.Context, name, path, statusDir, metricsAddress string,
 		return errors.Join(err, tunnel.Close(), conn.Close())
 	}
 	log.Info("tunnel is up", "interface", tunnel.Name(), "port", conn.Port(), "mtu", mtu, "peers", len(settings.Peers))
+	systemd.Ready(log)
 	return d.Run(ctx)
 }
 

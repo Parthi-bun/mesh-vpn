@@ -5,9 +5,13 @@ After=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
-# deploy/server.sh writes this file.
+# The server says when it is ready, so "systemctl start" can tell whether that has worked.
+Type=notify
+# deploy/install.sh writes ADMIN and HOST into this file. It may also contain more options, such as
+# OPTIONS="-metrics 127.0.0.1:9587".
+Environment=OPTIONS=
 EnvironmentFile=/etc/default/mesh-control
-ExecStart=/usr/local/bin/mesh-control -admin ${ADMIN} -host ${HOST} -data /var/lib/mesh-control
+ExecStart=/usr/local/bin/mesh-control -admin ${ADMIN} -host ${HOST} -data /var/lib/mesh-control $OPTIONS
 Restart=always
 RestartSec=2
 # Strangers can open connections, but they must not use up everything that this computer has. Each
@@ -24,7 +28,8 @@ UMask=0077
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
-RestrictAddressFamilies=AF_INET AF_INET6
+# The internet, and systemd, which waits until the server is ready.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
