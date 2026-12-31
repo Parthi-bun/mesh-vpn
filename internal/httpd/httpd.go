@@ -30,13 +30,14 @@ func Serve(ctx context.Context, listener net.Listener, handler http.Handler, log
 	go func() { served <- server.Serve(listener) }()
 	select {
 	case err := <-served:
-		return err
+		return errors.Join(err, server.Close())
 	case <-ctx.Done():
 		timeout, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 		defer cancel()
 		if err := errors.Join(server.Shutdown(timeout), server.Close()); err != nil {
 			log.Debug("requests were cut off", "error", err)
 		}
+		<-served
 		return nil
 	}
 }

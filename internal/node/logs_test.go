@@ -58,9 +58,10 @@ func (l *logs) check(t *testing.T) {
 }
 
 func (s secret) forms() []string {
-	list := fmt.Sprint(s.value)
+	list, inGo := fmt.Sprint(s.value), fmt.Sprintf("%#v", s.value)
 	quoted := strconv.Quote(string(s.value))
-	forms := []string{string(s.value), quoted[1 : len(quoted)-1], hex.EncodeToString(s.value), strings.Trim(list, "[]")}
+	forms := []string{string(s.value), quoted[1 : len(quoted)-1], hex.EncodeToString(s.value),
+		strings.Trim(list, "[]"), strings.TrimPrefix(inGo[:len(inGo)-1], "[]byte{")}
 	// Inside a longer text, such as a join key, base64 looks different depending on what comes before. What is
 	// left without the first and the last bytes is the same in one of three cases.
 	for before := range 3 {
@@ -90,6 +91,7 @@ func TestLogsAreChecked(t *testing.T) {
 			"base64url": base64.RawURLEncoding.EncodeToString(append(text, "more"...)),
 			"hex":       hex.EncodeToString(text),
 			"%v":        fmt.Sprint(text),
+			"%#v":       fmt.Sprintf("%#v", text),
 			"%s":        string(text),
 			"%q":        fmt.Sprintf("%q", text),
 		} {

@@ -2,6 +2,7 @@ package coordinator
 
 import (
 	"github.com/Parthi-bun/mesh-vpn/internal/metrics"
+	"github.com/Parthi-bun/mesh-vpn/internal/relay"
 	"github.com/Parthi-bun/mesh-vpn/internal/version"
 )
 
@@ -14,8 +15,10 @@ func (c *Coordinator) Metrics() []*metrics.Family {
 	c.mu.Lock()
 	online.Set(float64(len(c.online)))
 	c.mu.Unlock()
+	return append([]*metrics.Family{build, online}, relayMetrics(c.relay.Traffic())...)
+}
 
-	traffic := c.relay.Traffic()
+func relayMetrics(traffic relay.Traffic) []*metrics.Family {
 	nodes := metrics.Gauge("mesh_control_relay_nodes", "Nodes that are connected to the relay.")
 	nodes.Set(float64(traffic.Nodes))
 	datagrams := metrics.Counter("mesh_control_relay_datagrams_total", "Datagrams that the relay has passed on.")
@@ -25,5 +28,5 @@ func (c *Coordinator) Metrics() []*metrics.Family {
 	drops := metrics.Counter("mesh_control_relay_dropped_total", "Datagrams that the relay couldn't pass on.", "reason")
 	drops.Set(float64(traffic.Unreachable), "receiver isn't connected")
 	drops.Set(float64(traffic.Congested), "receiver is too slow")
-	return []*metrics.Family{build, online, nodes, datagrams, bytes, drops}
+	return []*metrics.Family{nodes, datagrams, bytes, drops}
 }
