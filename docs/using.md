@@ -60,18 +60,20 @@ Every node can describe in numbers what it does, in the format of [Prometheus](h
 sudo meshctl up -metrics 127.0.0.1:9586
 ```
 
-They are at `http://127.0.0.1:9586/metrics`, and everybody who can reach that address can read them. With the node's address in the mesh instead of `127.0.0.1`, that is every member whom the rules allow to use this port. `mesh-control` has the same option, and `meshctl status -json` prints the same numbers.
+They are at `http://127.0.0.1:9586/metrics`, and everybody who can reach that address can read them. With the node's address in the mesh instead of `127.0.0.1`, that is every member whom the rules allow to use this port. `meshctl status -json` prints the same numbers.
+
+The option only counts when the VPN starts, so `meshctl up` refuses it if the VPN is on already. `mesh-control` has the same one. If systemd starts the programs, [put it into a file](../deploy/README.md#the-server-as-a-member) instead.
 
 | Metric | What it says |
 |---|---|
-| `meshvpn_path{peer, type}` | Whether packets to a peer take a `direct` path or the `relay`. Without traffic, the peer is `idle` |
+| `meshvpn_path{peer, type}` | Whether there is a `direct` path to a peer, or only the `relay`. Without traffic, the peer is `idle`. When a direct path stops answering, packets take both ways for up to 2.5 seconds, before this changes |
 | `meshvpn_path_latency_seconds{peer}` | How long a ping takes on the direct path |
 | `meshvpn_handshakes_total{peer}`, `meshvpn_handshake_timeouts_total{peer}` | How many handshakes have worked, and how many of this node's own weren't answered |
 | `meshvpn_last_handshake_timestamp_seconds{peer}`, `meshvpn_post_quantum{peer}` | When the last one was, and whether the session uses a post-quantum key |
 | `meshvpn_sent_bytes_total{peer}`, `meshvpn_received_bytes_total{peer}` | Encrypted traffic |
 | `meshvpn_relay_sent_bytes_total{peer}`, `meshvpn_relay_received_bytes_total{peer}` | How much of it has gone through the relay, handshakes included |
 | `meshvpn_dropped_total{kind, reason}` | Packets and handshake messages that went no further, such as those that the rules forbid |
-| `meshvpn_server_connected`, `meshvpn_relay_connected`, `meshvpn_policy_version` | The connection to the server, and which rules are in force |
+| `meshvpn_server_connected`, `meshvpn_relay_connected`, `meshvpn_policy_version` | The connections to the server and its relay, and which rules are in force |
 | `mesh_control_nodes_online`, `mesh_control_relay_nodes` | On the server: who is connected to it, and to its relay |
 | `mesh_control_relay_bytes_total`, `mesh_control_relay_datagrams_total`, `mesh_control_relay_dropped_total{reason}` | On the server: what the relay has passed on, and what it couldn't |
 
@@ -95,7 +97,7 @@ sudo meshctl measure -network "Home Wi-Fi" web
 
 Each time, it restarts the VPN with a new port, and without any memory of earlier paths. For the NATs on the way, this is a computer that has never been there. The other node still remembers the last attempt, though, so the time until there is a direct path can differ from the one of a first contact. In the lab, that added 0.1 seconds for one of five pairs of NATs, and nothing for the others. The kind of NAT comes from `natprobe`, with the server from above.
 
-Open connections through the mesh don't survive this. At the end, the VPN is on, as after `meshctl up`. If you press Ctrl+C before that, it may be off. If systemd looks after your node, hand it back with `sudo systemctl restart meshd`.
+Open connections through the mesh don't survive this. At the end, the VPN is on, as after `meshctl up` without `-metrics`. If you press Ctrl+C before that, it may be off. If systemd looks after your node, hand it back with `sudo systemctl restart meshd`.
 
 ## A single tunnel
 

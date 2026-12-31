@@ -59,7 +59,10 @@ func up(ctx context.Context, args []string) error {
 		if s.Standalone {
 			return errors.New("this directory is in use by a standalone tunnel")
 		}
-		fmt.Printf("%s is already up at %v\n", plain(s.Name), s.Address)
+		if *name != tun.DefaultName || *metricsAddress != "" {
+			return errors.New(`the VPN is already up, and options only count when it starts: use "meshctl down" first`)
+		}
+		printPlain("%s is already up at %v\n", s.Name, s.Address)
 		return nil
 	}
 	joined, err := node.Joined(dir)
@@ -78,9 +81,9 @@ func up(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s is up at %v\n", s.Name, s.Address)
+	printPlain("%s is up at %v\n", s.Name, s.Address)
 	if !s.Connected {
-		fmt.Printf("There is no connection to the server yet, so changes to the mesh are unknown: %s\n", s.Problem)
+		printPlain("There is no connection to the server yet, so changes to the mesh are unknown: %s\n", s.Problem)
 	}
 	return nil
 }
@@ -205,7 +208,7 @@ func status(ctx context.Context, args []string) error {
 	if err := printStatus(&text, s); err != nil {
 		return err
 	}
-	fmt.Print(plain(text.String()))
+	printPlain("%s", text.String())
 	return nil
 }
 

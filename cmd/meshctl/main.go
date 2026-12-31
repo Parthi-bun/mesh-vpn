@@ -93,6 +93,8 @@ func plain(text string) string {
 	}, text)
 }
 
+func printPlain(format string, args ...any) { fmt.Print(plain(fmt.Sprintf(format, args...))) }
+
 // choose returns a command that runs the one named by its first argument.
 func choose(commands map[string]command) command {
 	return func(ctx context.Context, args []string) error {

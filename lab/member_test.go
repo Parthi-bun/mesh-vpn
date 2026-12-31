@@ -207,12 +207,18 @@ func TestMembers(t *testing.T) {
 	// Without the server, the mesh works as before. Members can even restart.
 	h.server.Stop(t)
 	laptop.mustPing(t, web)
+	if out, err := laptop.Try(laptop.command("up", "-metrics", "127.0.0.1:9586")...); err == nil {
+		t.Errorf("\"up\" ignores an option without a word, because the VPN is on already: %s", out)
+	}
 	laptop.ctl(t, "down")
 	if out, err := laptop.Try("ip", "link", "show", "mesh0"); err == nil {
 		t.Errorf("the interface still exists after \"down\":\n%s", out)
 	}
-	if out := laptop.ctl(t, "up"); !strings.Contains(out, "no connection to the server") {
+	if out := laptop.ctl(t, "up", "-metrics", "127.0.0.1:9586"); !strings.Contains(out, "no connection to the server") {
 		t.Errorf("\"up\" doesn't say that the server is away: %s", out)
+	}
+	if out := laptop.Run(t, "curl", "-sS", "http://127.0.0.1:9586/metrics"); !strings.Contains(out, "meshvpn_server_connected 0\n") {
+		t.Errorf("the metrics don't say that the server is away:\n%s", out)
 	}
 	laptop.mustPing(t, web)
 	web.mustPing(t, laptop)
