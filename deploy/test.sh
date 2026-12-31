@@ -5,11 +5,12 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+start=$(date '+%F %T')
 files=$(mktemp -d)
 trap 'sudo rm -rf "$files"' EXIT # Some of the files belong to root.
 go build -o "$files/" ./cmd/meshctl
 login=$(id -un)@localhost
-readonly files login
+readonly start files login
 
 fail() {
 	echo "$1" >&2
@@ -243,6 +244,11 @@ for file in lock meshd.log; do
 done
 sudo systemctl start meshd
 connected "after that"
+
+echo "== Looking for complaints of systemd"
+if sudo journalctl --unit mesh-control --unit meshd --since "$start" --no-pager | grep "systemd\[1\].*notification"; then
+	fail "systemd hears from another program than the service"
+fi
 
 systemctl show --property LimitNOFILE --property MemoryMax mesh-control
 for service in mesh-control meshd; do

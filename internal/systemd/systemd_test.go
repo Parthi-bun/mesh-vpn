@@ -17,19 +17,18 @@ func TestReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "notify")
-	socket, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+	setSocket(t, filepath.Join(dir, "notify"))
+	systemd, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: socket, Net: "unixgram"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer socket.Close()
-	t.Setenv("NOTIFY_SOCKET", path)
+	defer systemd.Close()
 
 	Ready(slog.New(slog.DiscardHandler))
 
-	socket.SetReadDeadline(time.Now().Add(5 * time.Second))
+	systemd.SetReadDeadline(time.Now().Add(5 * time.Second))
 	message := make([]byte, 100)
-	n, err := socket.Read(message)
+	n, err := systemd.Read(message)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,15 +39,34 @@ func TestReady(t *testing.T) {
 
 func TestReadyWithoutSystemd(t *testing.T) {
 	var log bytes.Buffer
-	t.Setenv("NOTIFY_SOCKET", "")
+	setSocket(t, "")
 	Ready(slog.New(slog.NewTextHandler(&log, nil)))
 	if log.Len() > 0 {
 		t.Errorf("there is nobody to tell, but the log says: %s", &log)
 	}
 
-	t.Setenv("NOTIFY_SOCKET", filepath.Join(t.TempDir(), "missing"))
+	setSocket(t, filepath.Join(t.TempDir(), "missing"))
 	Ready(slog.New(slog.NewTextHandler(&log, nil)))
 	if !strings.Contains(log.String(), "can't tell systemd") {
 		t.Error("the log doesn't say that systemd can't be told")
+	}
+}
+
+// setSocket replaces the socket until the end of the test.
+func setSocket(t *testing.T, path string) {
+	before := socket
+	socket = path
+	t.Cleanup(func() { socket = before })
+}
+
+// TestSocketStaysHere makes sure that programs that this one starts don't get the socket.
+func TestSocketStaysHere(t *testing.T) {
+	const variable, value = "NOTIFY_SOCKET", "/run/systemd/notify"
+	t.Setenv(variable, value)
+	if got := take(variable); got != value {
+		t.Errorf("take() = %q, want %q", got, value)
+	}
+	if left, there := os.LookupEnv(variable); there {
+		t.Errorf("%s is still in the environment: %q", variable, left)
 	}
 }
