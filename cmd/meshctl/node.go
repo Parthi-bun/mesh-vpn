@@ -59,7 +59,7 @@ func up(ctx context.Context, args []string) error {
 		if s.Standalone {
 			return errors.New("this directory is in use by a standalone tunnel")
 		}
-		fmt.Printf("%s is already up at %v\n", s.Name, s.Address)
+		fmt.Printf("%s is already up at %v\n", plain(s.Name), s.Address)
 		return nil
 	}
 	joined, err := node.Joined(dir)
@@ -201,7 +201,12 @@ func status(ctx context.Context, args []string) error {
 	if *asJSON {
 		return json.NewEncoder(os.Stdout).Encode(s)
 	}
-	return printStatus(os.Stdout, s)
+	var text strings.Builder
+	if err := printStatus(&text, s); err != nil {
+		return err
+	}
+	fmt.Print(plain(text.String()))
+	return nil
 }
 
 func printStatus(w io.Writer, s node.Status) error {

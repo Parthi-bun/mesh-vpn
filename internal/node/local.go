@@ -26,8 +26,13 @@ const (
 	stopPath   = "/stop"
 )
 
-// localTimeout is how long an answer from the same computer may take.
-const localTimeout = 5 * time.Second
+const (
+	// localTimeout is how long an answer from the same computer may take.
+	localTimeout = 5 * time.Second
+	// maxStatusSize is far more than the status of a large mesh needs. Whoever asks may have more rights than
+	// the node, and shouldn't read without end if somebody has taken that over.
+	maxStatusSize = 32 << 20
+)
 
 // ErrNotRunning means that there is no node to talk to.
 var ErrNotRunning = errors.New("the VPN isn't running")
@@ -130,7 +135,7 @@ func GetStatus(ctx context.Context, dir string) (Status, error) {
 		return status, err
 	}
 	defer response.Body.Close()
-	return status, json.NewDecoder(response.Body).Decode(&status)
+	return status, json.NewDecoder(io.LimitReader(response.Body, maxStatusSize)).Decode(&status)
 }
 
 // Stop stops a running node and waits until it has cleaned up.

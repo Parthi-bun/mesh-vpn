@@ -9,6 +9,20 @@ import (
 	"github.com/Parthi-bun/mesh-vpn/internal/node"
 )
 
+func TestPlain(t *testing.T) {
+	for text, want := range map[string]string{
+		"web  10.90.0.1\n":               "web  10.90.0.1\n",
+		"Büro, 事務所":                      "Büro, 事務所",
+		"\x1b]52;c;cm0gLXJmIH4K\x07web":  "\ufffd]52;c;cm0gLXJmIH4K\ufffdweb", // Puts something into the clipboard.
+		"\u009b2J":                       "\ufffd2J",                          // Clears the screen.
+		"a backspace\b, a return\r, \t.": "a backspace\ufffd, a return\ufffd, \ufffd.",
+	} {
+		if got := plain(text); got != want {
+			t.Errorf("plain(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
 func TestPrintStatus(t *testing.T) {
 	s := node.Status{
 		Overlaps: []node.Overlap{{Network: netip.MustParsePrefix("10.90.1.0/24"), Interface: "en0"}},

@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+	"unicode"
 
 	"github.com/Parthi-bun/mesh-vpn/internal/version"
 )
@@ -74,9 +76,21 @@ func main() {
 	case errors.Is(err, errExplained):
 		os.Exit(2)
 	default:
-		fmt.Fprintln(os.Stderr, "meshctl:", err)
+		fmt.Fprintln(os.Stderr, "meshctl:", plain(err.Error()))
 		os.Exit(1)
 	}
+}
+
+// plain replaces everything in a text that a terminal could take for a command. Some of what meshctl prints
+// comes from meshd. As a service, that has fewer rights than the user of meshctl, and somebody may have
+// taken it over.
+func plain(text string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || unicode.IsPrint(r) {
+			return r
+		}
+		return unicode.ReplacementChar
+	}, text)
 }
 
 // choose returns a command that runs the one named by its first argument.

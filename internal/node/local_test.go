@@ -2,7 +2,9 @@ package node
 
 import (
 	"errors"
+	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -38,6 +40,37 @@ func TestStandaloneStatus(t *testing.T) {
 	if err := Stop(t.Context(), dir); err == nil || errors.Is(err, ErrNotRunning) {
 		t.Errorf("stop through a read-only socket: %v", err)
 	}
+}
+
+func TestEndlessStatus(t *testing.T) {
+	dir := newDir(t)
+	listener, err := listenLocal(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan int64)
+	go http.Serve(listener, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"Name": "`)
+		n, _ := io.Copy(w, endless{}) // Until nobody reads any more.
+		sent <- n
+	}))
+	defer listener.Close()
+	if _, err := GetStatus(t.Context(), dir); err == nil {
+		t.Error("accepted a status without an end")
+	}
+	if n := <-sent; n > 2*maxStatusSize {
+		t.Errorf("read %d bytes", n)
+	}
+}
+
+// endless reads as the same letter again and again.
+type endless struct{}
+
+func (endless) Read(buffer []byte) (int, error) {
+	for i := range buffer {
+		buffer[i] = 'a'
+	}
+	return len(buffer), nil
 }
 
 func TestStatusDirectory(t *testing.T) {
