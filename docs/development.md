@@ -117,17 +117,19 @@ lab/vm.sh run go test -tags lab -count=1 -run '^TestDemo$' ./lab -demo ../docs/d
 | `internal/allowedips` | Which peer owns which address |
 | `internal/wire`, `internal/packet` | Message and packet formats |
 | `internal/config` | The configuration file |
+| `internal/jsonfile` | Small pieces of state in files, some of which are secret |
 | `internal/tun` | Virtual network interfaces |
 | `internal/segment` | Divides large TCP packets, and joins them again |
 | `internal/udp` | Sockets that send and receive many datagrams with one system call |
 | `internal/metrics`, `internal/httpd` | Numbers for Prometheus, and the small HTTP servers for them and for `meshctl` |
 | `internal/command` | Runs commands of the operating system |
+| `internal/systemd` | Tells systemd that a service does its work now |
 | `internal/version` | From which release or commit the programs were built |
 | `cmd/natprobe`, `internal/natprobe` | Recognises the kind of NAT that a machine is behind |
 | `internal/measure` | Describes how quickly nodes connect, for the lab and for real networks |
 | `internal/stun` | The messages that tell a node its public address |
 | `lab` | Integration tests in Linux network namespaces, and on a real computer |
-| `deploy` | Installs the coordination server on a rented computer |
+| `deploy` | Installs the programs and their services, and builds the archives of a release |
 
 [Decision records](decisions/README.md) explain the choices behind the design.
 
