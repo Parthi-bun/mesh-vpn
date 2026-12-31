@@ -115,7 +115,7 @@ func startDaemon(ctx context.Context, dir string, options ...string) error {
 	// The directory may belong to a service with fewer rights than root. It must not be able to have root
 	// empty some other file by putting a link here.
 	logPath := filepath.Join(dir, "meshd.log")
-	log, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
+	log, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
@@ -141,7 +141,7 @@ func startDaemon(ctx context.Context, dir string, options ...string) error {
 		}
 		select {
 		case <-exited:
-			return fmt.Errorf("the VPN didn't start: %s", lastLine(logPath))
+			return fmt.Errorf("the VPN didn't start: %s", lastLine(log))
 		case <-ctx.Done():
 			return fmt.Errorf("the VPN takes too long to start: see %s", logPath)
 		case <-time.After(pollInterval):
@@ -160,9 +160,15 @@ func findDaemon() (string, error) {
 	return exec.LookPath("meshd")
 }
 
-func lastLine(path string) string {
-	text, err := os.ReadFile(path)
+// lastLine returns the last line of a log, or the end of that if it is very long. A service that somebody has
+// taken over could make the log endless, or put another file in its place. So this one stays open.
+func lastLine(log *os.File) string {
+	info, err := log.Stat()
 	if err != nil {
+		return err.Error()
+	}
+	text := make([]byte, min(info.Size(), 4096))
+	if _, err := log.ReadAt(text, info.Size()-int64(len(text))); err != nil {
 		return err.Error()
 	}
 	lines := strings.Split(strings.TrimSpace(string(text)), "\n")
@@ -201,14 +207,16 @@ func status(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if *asJSON {
-		return json.NewEncoder(os.Stdout).Encode(s)
-	}
 	var text strings.Builder
-	if err := printStatus(&text, s); err != nil {
+	if *asJSON {
+		err = json.NewEncoder(&text).Encode(s)
+	} else {
+		err = printStatus(&text, s)
+	}
+	if err != nil {
 		return err
 	}
-	printPlain("%s", text.String())
+	printPlain("%s", text.String()) // JSON needs this as well, because it only escapes some of what isn't text.
 	return nil
 }
 
@@ -309,6 +317,10 @@ func findPeer(s node.Status, name string) (node.Peer, error) {
 	i := slices.IndexFunc(s.Peers, func(p node.Peer) bool { return p.Name == name })
 	if i < 0 {
 		return node.Peer{}, fmt.Errorf("there is no node with the name %q", name)
+	}
+	if address := s.Peers[i].Address; !address.Is4() {
+		// A mesh has no others. An IPv6 address can end with any text as its zone, and ping would print that.
+		return node.Peer{}, fmt.Errorf("%q can't have the address %q", name, address)
 	}
 	return s.Peers[i], nil
 }
