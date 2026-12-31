@@ -235,6 +235,10 @@ func TestMembers(t *testing.T) {
 	})
 	laptop.mustNotPing(t, web)
 	phone.mustPing(t, web)
+
+	// It turns up again. Without its old state, it can become a new member with the same name.
+	laptop.ctl(t, "down")
+	h.joinFrom(t, laptop.Host, "laptop").mustPing(t, web)
 }
 
 // TestLargePings has every ping and its answer travel in 35 fragments. The filter only lets the later ones

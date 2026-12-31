@@ -28,6 +28,16 @@ On the administrator's computer:
 | `meshctl admin policy policy.json` | Replaces the rules |
 | `meshctl admin revoke laptop` | Removes a member, for example because it was stolen. All others cut it off, as soon as they hear of it |
 
+A member that was revoked by mistake, or that should get other tags, has to join again. Revoke it if that hasn't happened yet, and invite it once more. On the member, stop the VPN, delete what it knows about the mesh, and start it with the new join key:
+
+```bash
+sudo meshctl down
+sudo rm -r /var/lib/meshvpn # On macOS: /var/db/meshvpn
+sudo meshctl up
+```
+
+If it was a service, `sudo systemctl start meshd` makes it one again.
+
 The administrator's key and a record of all decisions are in a file, and `meshctl admin init` says where. Keep a copy, since nothing else can replace the key. If the copy is out of date, `meshctl` gets the missing decisions from the server.
 
 [deploy/README.md](../deploy/README.md) explains how to update the server, how to keep a copy of its data, and what to do if it gets lost.
@@ -50,7 +60,7 @@ The `POST-QUANTUM` column in `meshctl status` shows the mode for each member.
 | `pending` | Both members support it, but there is no usable session yet. Traffic waits, also after a pause without any. |
 | `no` | At least one of the two has joined before there was ML-KEM, or this is a standalone tunnel. |
 
-If two members support it, they never fall back to a connection without it. A member from before version 0.1.0 has to join again: revoke it, stop the VPN there, delete `/var/lib/meshvpn` (on macOS, `/var/db/meshvpn`), and start it with a new join key.
+If two members support it, they never fall back to a connection without it. A member from before version 0.1.0 has to [join again](#looking-after-a-mesh).
 
 ## Monitoring
 
@@ -115,13 +125,15 @@ Endpoint = 192.0.2.2:51820
 ```
 
 ```bash
-sudo meshd -interface mesh0 -config mesh0.conf
+sudo meshd -interface tunnel0 -config tunnel0.conf
 ```
+
+The file contains a private key, so nobody else should be able to read it (`chmod 600 tunnel0.conf`). `meshd` warns if they can.
 
 Then give the device its address inside the tunnel, from another terminal:
 
 ```bash
-sudo ip address add 10.0.0.1/24 dev mesh0
+sudo ip address add 10.0.0.1/24 dev tunnel0
 ```
 
 macOS only allows names like `utun7`, and needs two commands for this:
@@ -131,4 +143,4 @@ sudo ifconfig utun7 inet 10.0.0.1/24 10.0.0.1
 sudo route -n add -inet 10.0.0.0/24 -interface utun7
 ```
 
-The other side can run `meshd` or any other WireGuard implementation. To inspect a standalone tunnel, add `-status-dir /run/mesh0` when starting `meshd` and run `sudo meshctl status -state /run/mesh0`. This optional, private socket is read-only. A configured static preshared key still shows `no` because this mode doesn't run the ML-KEM exchange.
+The other side can run `meshd` or any other WireGuard implementation. To inspect a standalone tunnel, add `-status-dir /run/tunnel0` when starting `meshd` and run `sudo meshctl status -state /run/tunnel0`. This optional, private socket is read-only. A configured static preshared key still shows `no` because this mode doesn't run the ML-KEM exchange.

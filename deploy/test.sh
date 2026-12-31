@@ -223,6 +223,16 @@ sudo systemctl start meshd
 connected "after another takeover"
 check_member "after another takeover"
 
+echo "== Joining again after a revocation, with the same name"
+admin revoke web
+invite=$(admin invite web | grep -o 'mesh://.*')
+sudo meshctl down
+sudo rm -r /var/lib/meshvpn
+sudo meshctl up <<<"$invite"
+sudo systemctl start meshd
+connected "after joining again"
+check_member "after joining again"
+
 echo "== Root must not follow links that the service has left behind"
 sudo systemctl stop meshd
 for file in lock meshd.log; do

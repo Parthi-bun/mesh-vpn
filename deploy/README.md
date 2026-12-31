@@ -51,7 +51,14 @@ Everybody on the internet can try to break into the server, so leave it out of `
 
 ## Keeping a copy
 
-Nodes only trust a server that has the same key as before, so keep a copy of its data. The scripts for that are in this repository, and use SSH like the one above. This stops the server for a moment:
+Nodes only trust a server that has the same key as before, so keep a copy of its data. The scripts for that use SSH like the one above. They aren't in the releases, so you need a clone of this repository. Releases unpack to a directory called `mesh-vpn`, so give it another name:
+
+```bash
+git clone https://github.com/Parthi-bun/mesh-vpn mesh-vpn-source
+cd mesh-vpn-source
+```
+
+This stops the server for a moment:
 
 ```bash
 deploy/backup.sh root@203.0.113.5 mesh-control.tar.gz
