@@ -133,7 +133,9 @@ lab/vm.sh run go test -tags lab -count=1 -run '^TestDemo$' ./lab -demo ../docs/d
 
 ## Releases
 
-A tag such as `v0.1.0` starts a [workflow](../.github/workflows/release.yml) that builds the programs for all systems, installs them on Linux and macOS, signs where they come from, and publishes them with what the [changelog](../CHANGELOG.md) says about this version. This builds such an archive without GitHub:
+A tag such as `v0.1.0` starts a [workflow](../.github/workflows/release.yml) that builds the programs for all systems, installs them on Linux and macOS, signs where they come from, and publishes them with what the [changelog](../CHANGELOG.md) says about this version. Before that, a [script](../deploy/check-version.sh) refuses a commit that isn't on `main` or hasn't passed CI, a version that the changelog doesn't describe, and one that is older than the latest release. A version with a hyphen, such as `v0.2.0-rc.1`, is a trial, and the links in the README don't lead to it.
+
+This builds such an archive without GitHub:
 
 ```bash
 deploy/package.sh linux amd64 mesh-vpn.tar.gz

@@ -11,15 +11,27 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash # With this, a step fails if any part of a pipeline does.
+
 jobs:
   build:
     name: Build the release
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # To find out whether CI has passed.
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # The tags say which version this is.
+      - name: Refuse a version that isn't ready
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: deploy/check-version.sh "$GITHUB_REF_NAME"
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -109,5 +121,6 @@ jobs:
             gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY"
           done
           awk -v version="$GITHUB_REF_NAME" '$1 == "##" { found = $2 == version; next } found' CHANGELOG.md >notes.md
-          grep -q . notes.md
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md archives/*
+          # The links in the README lead to the latest release. A trial such as v0.2.0-rc.1 never becomes that.
+          case $GITHUB_REF_NAME in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
+          gh release create "$GITHUB_REF_NAME" $kind --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md archives/*
