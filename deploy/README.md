@@ -21,7 +21,7 @@ This builds the programs, copies them there, and starts the server now and after
 
 ## Updating
 
-On the server and on every member, install the newer programs as in the [first step](../README.md#set-it-up) of the README. Services that run already start again with them. If one of them doesn't, or if something else goes wrong, `install.sh` says so and fails. For the server, you can also run `server.sh` again, with the same public key and name. Both are in `/etc/default/mesh-control` on the server.
+On the server and on every member, install the newer programs as in the [first step](../README.md#set-it-up) of the README. Services that run already start again with them. If one of them doesn't, or if something else goes wrong, `install.sh` says so and fails. A VPN that `meshctl up` has started, as always on macOS, only uses the new programs after `sudo meshctl down` and `sudo meshctl up`. For the server, you can also run `server.sh` again, with the same public key and name. Both are in `/etc/default/mesh-control` on the server.
 
 Connections between nodes go on meanwhile, except for those through the relay, which pause for a moment. If a member itself restarts, others need up to 15 seconds to notice that. All VPNs with WireGuard's protocol have this pause.
 

@@ -40,7 +40,7 @@ If it was a service, `sudo systemctl start meshd` makes it one again.
 
 The administrator's key and a record of all decisions are in a file, and `meshctl admin init` says where. Keep a copy, since nothing else can replace the key. If the copy is out of date, `meshctl` gets the missing decisions from the server.
 
-[deploy/README.md](../deploy/README.md) explains how to update the server, how to keep a copy of its data, and what to do if it gets lost.
+[deploy/README.md](../deploy/README.md) explains how to update the server and the members, how to keep a copy of the server's data, and what to do if it gets lost.
 
 ## Which traffic gets post-quantum protection?
 
