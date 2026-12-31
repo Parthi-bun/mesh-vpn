@@ -137,8 +137,10 @@ type peer struct {
 
 	// held is the last datagram, or the first of the last series, if there was neither a relay nor a
 	// direct path that can be relied on. It is most likely the beginning of a handshake, which
-	// would take seconds to repeat.
-	held []byte
+	// would take seconds to repeat. tried means that it was sent nevertheless, to where the peer may
+	// still be.
+	held  []byte
+	tried bool
 }
 
 func newPeer(c *Conn, key noise.PublicKey, standIn netip.AddrPort) *peer {
@@ -211,30 +213,30 @@ func (p *peer) send(series []byte, size int) {
 		p.searchNow(now)
 		p.step()
 	}
+	tried, reliable := false, false
 	if isHandshake(series) { // These always come alone.
 		p.noteHandshake(now)
 		if p.needsPath(now) && p.heard.IsValid() {
 			// This may be the answer to a handshake that came from there. After waking up, a peer
 			// often finds this node before it is connected to the relay again.
-			p.conn.sendDirect(p.heard, series)
+			tried = p.conn.sendDirect(p.heard, series)
 		}
 	}
-	direct := p.current != nil && p.conn.sendSeries(p.current.address, series, size) && !p.current.inDoubt(now)
-	sent := direct
-	if !direct || now.Before(p.distrustUntil) {
-		for datagram := range slices.Chunk(series, size) {
-			switch {
-			case p.conn.sendRelayed(p.key, datagram):
-				p.relaySent += uint64(len(datagram))
-				sent = true
-			case !direct:
-				p.conn.lost.Add(1)
-			}
-		}
+	if p.current != nil && p.conn.sendSeries(p.current.address, series, size) {
+		tried, reliable = true, !p.current.inDoubt(now)
 	}
-	p.held = nil // These datagrams are newer.
-	if !sent && !p.conn.HasRelay() {
-		p.held = bytes.Clone(series[:size])
+	p.discardHeld() // These datagrams are newer.
+	if reliable && !now.Before(p.distrustUntil) {
+		return
+	}
+	if !reliable && !p.conn.HasRelay() {
+		p.held, p.tried = bytes.Clone(series[:size]), tried
+		series = series[size:]
+	}
+	for datagram := range slices.Chunk(series, size) {
+		if !p.sendRelayed(datagram) && !tried {
+			p.conn.lost.Add(1)
+		}
 	}
 }
 
@@ -294,7 +296,7 @@ func (p *peer) relayConnected() {
 	}
 	// This comes second, because the peer's answer has to find this node. If it has moved, the
 	// search tells the peer so.
-	if p.held != nil && p.conn.sendRelayed(p.key, p.held) {
+	if p.held != nil && p.sendRelayed(p.held) {
 		p.held = nil
 	}
 }
@@ -314,7 +316,7 @@ func (p *peer) moved() {
 	defer p.mu.Unlock()
 	now := time.Now()
 	if isHandshake(p.held) {
-		p.held = nil // The tunnel starts over as well. Its next handshake must not come right after this one.
+		p.discardHeld() // The tunnel starts over as well. Its next handshake must not come right after this one.
 	}
 	p.questionPaths(now)
 	for _, path := range p.paths {
@@ -388,6 +390,23 @@ func (p *peer) noteHandshake(now time.Time) {
 	}
 }
 
+// sendRelayed reports whether the relay has taken a datagram from the tunnel.
+func (p *peer) sendRelayed(datagram []byte) bool {
+	if !p.conn.sendRelayed(p.key, datagram) {
+		return false
+	}
+	p.relaySent += uint64(len(datagram))
+	return true
+}
+
+// discardHeld gives up the datagram that is held, if there is one.
+func (p *peer) discardHeld() {
+	if p.held != nil && !p.tried {
+		p.conn.lost.Add(1)
+	}
+	p.held = nil
+}
+
 // isHandshake reports whether a datagram from the tunnel is a part of a handshake.
 func isHandshake(datagram []byte) bool {
 	kind, err := wire.Classify(datagram)
@@ -406,8 +425,10 @@ func (p *peer) step() {
 	})
 	p.use(choose(p.current, p.paths, now), now)
 	if p.held != nil && !p.needsPath(now) {
-		p.conn.sendDirect(p.current.address, p.held)
-		p.held = nil
+		if p.conn.sendDirect(p.current.address, p.held) {
+			p.tried = true
+		}
+		p.discardHeld()
 	}
 
 	// Only the side that has something to send keeps searching. If both did it for the sake
@@ -448,7 +469,8 @@ func (p *peer) lookForPeer(now time.Time) {
 func (p *peer) sleep() {
 	p.timer.Stop()
 	clear(p.paths)
-	p.current, p.held = nil, nil
+	p.current = nil
+	p.discardHeld()
 }
 
 // use changes the path that datagrams take.

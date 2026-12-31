@@ -131,7 +131,7 @@ func networkToDevice(conn *net.UDPConn, device *tun.Device, peer netip.AddrPort)
 		if netip.AddrPortFrom(from.Addr().Unmap(), from.Port()) != peer {
 			continue
 		}
-		if err := device.Write([][]byte{packet[:n]}); err != nil {
+		if _, err := device.Write([][]byte{packet[:n]}); err != nil {
 			slog.Warn("packet not delivered", "bytes", n, "error", err)
 		}
 	}

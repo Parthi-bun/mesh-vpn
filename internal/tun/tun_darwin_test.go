@@ -95,7 +95,7 @@ func TestAddressFamily(t *testing.T) {
 		{newPacket("10.90.0.2", "10.90.0.1"), ipv4},
 		{append([]byte{0x60}, make([]byte, 39)...), ipv6},
 	} {
-		if err := device.Write([][]byte{test.packet}); err != nil {
+		if _, err := device.Write([][]byte{test.packet}); err != nil {
 			t.Fatal(err)
 		}
 		framed := append(bytes.Clone(test.family), test.packet...)

@@ -108,16 +108,17 @@ func unpack(prefixed []byte, add func(size int) []byte) error {
 	}
 }
 
-func (q *queue) write(packets [][]byte) error {
+func (q *queue) write(packets [][]byte) (failed int, err error) {
 	q.writeMu.Lock()
 	defer q.writeMu.Unlock()
 	var problems []error
 	for packet := range segment.Join(packets) {
 		if err := q.writePacket(packet); err != nil {
 			problems = append(problems, err)
+			failed += len(packet.Parts) // Each of them was a packet.
 		}
 	}
-	return errors.Join(problems...)
+	return failed, errors.Join(problems...)
 }
 
 // writePacket writes all parts of a packet with one system call. The caller holds writeMu.

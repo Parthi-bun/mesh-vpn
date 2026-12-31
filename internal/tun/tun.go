@@ -24,9 +24,8 @@ func (d *Device) Name() string { return d.name }
 // a time may call this.
 func (d *Device) Read(add func(size int) []byte) error { return d.queue.read(add) }
 
-// Write writes packets in their order, and may change them. If there is an error, the others are
-// written nevertheless.
-func (d *Device) Write(packets [][]byte) error { return d.queue.write(packets) }
+// Write writes packets in their order, and may change them. It returns how many it couldn't write, and why.
+func (d *Device) Write(packets [][]byte) (failed int, err error) { return d.queue.write(packets) }
 
 // Close removes the device and unblocks any Read in progress, which then
 // returns an error that wraps [os.ErrClosed].

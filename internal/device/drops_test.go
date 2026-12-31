@@ -2,6 +2,7 @@ package device
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Parthi-bun/mesh-vpn/internal/cookie"
+	"github.com/Parthi-bun/mesh-vpn/internal/pq"
 	"github.com/Parthi-bun/mesh-vpn/internal/wire"
 )
 
@@ -98,6 +100,16 @@ func TestDrops(t *testing.T) {
 		alicePeerOfBob.transmit(alicePeerOfBob.keys.current, []byte("nonsense"))
 		alicePeerOfBob.mu.Unlock()
 		mustDrop(bob, "incoming: malformed: 1")
+		bob.tun.broken = errors.New("no memory")
+		for range 10 {
+			alice.tun.batch.Lock() // They arrive together, at least most of the time.
+			for range 5 {
+				alice.send(bob, "undelivered")
+			}
+			alice.tun.batch.Unlock()
+		}
+		mustDrop(bob, "incoming: can't be delivered: 50")
+		bob.tun.broken = nil
 
 		alice.conn.inject(response)
 		mustDrop(alice, "handshake: nobody is waiting for it: 1")
@@ -130,6 +142,77 @@ func TestDrops(t *testing.T) {
 		alice.send(bob, "lost")
 		mustDrop(alice, "outgoing: can't be sent: 1")
 	})
+}
+
+// TestTimeouts counts the attempts to connect to somebody who doesn't answer. If there is a lot to send, the next
+// attempt often begins just before the timer for the last one expires. That mustn't change the number.
+func TestTimeouts(t *testing.T) {
+	for _, interval := range []time.Duration{time.Hour, time.Second, 20 * time.Millisecond} {
+		simulate(t, func(t *testing.T, network *network) {
+			alice, bob := newNode(t, "10.0.0.1", "192.0.2.1:1000"), newNode(t, "10.0.0.2", "192.0.2.2:2000")
+			alice.start(t, network, bob.asPeer())
+			for start := time.Now(); time.Since(start) < time.Minute; time.Sleep(min(interval, time.Minute)) {
+				alice.send(bob, "hello")
+			}
+			synctest.Wait()
+			attempts := count(network.sent(), wire.TypeInitiation)
+			// The last one could still be answered.
+			if got := alice.device.Peers()[0].Timeouts; attempts < 10 || got != uint64(attempts-1) {
+				t.Errorf("a packet every %v: %d timeouts after %d attempts", interval, got, attempts)
+			}
+		})
+	}
+}
+
+// TestNoTimeouts has a connection that works for a long time, and needs many new sessions.
+func TestNoTimeouts(t *testing.T) {
+	simulate(t, func(t *testing.T, network *network) {
+		alice, bob := startProtectedPair(t, network)
+		for start := time.Now(); time.Since(start) < time.Hour; time.Sleep(time.Second) {
+			alice.send(bob, "hello")
+			network.sent()
+		}
+		for _, n := range []*node{alice, bob} {
+			if got := n.device.Peers()[0]; got.Timeouts != 0 || got.Handshakes < 25 {
+				t.Errorf("%d timeouts and %d handshakes, want none and at least 25", got.Timeouts, got.Handshakes)
+			}
+		}
+	})
+}
+
+// TestTimeoutsOfExchange counts the attempts at a post-quantum key exchange that never succeeds. An attempt may consist
+// of two handshakes, and the first one has been answered.
+func TestTimeoutsOfExchange(t *testing.T) {
+	responses := 0
+	for _, test := range []struct {
+		name                  string
+		lost                  func(datagram) bool
+		initiationsPerAttempt int
+	}{
+		{"the key", func(d datagram) bool { return len(d.data) == pq.AnswerSize+wire.TransportOverhead }, 1},
+		{"the second response", func(d datagram) bool {
+			if d.kind() == wire.TypeResponse {
+				responses++
+			}
+			return d.kind() == wire.TypeResponse && responses%2 == 0
+		}, 2},
+	} {
+		simulate(t, func(t *testing.T, network *network) {
+			alice, bob := startProtectedPair(t, network)
+			network.setRoute(func(d datagram) int {
+				if test.lost(d) {
+					return 0
+				}
+				return 1
+			})
+			alice.send(bob, "hello")
+			time.Sleep(time.Minute)
+			attempts := count(network.sent(), wire.TypeInitiation) / test.initiationsPerAttempt
+			if got := alice.device.Peers()[0].Timeouts; attempts < 10 || got != uint64(attempts-1) {
+				t.Errorf("without %s: %d timeouts after %d attempts", test.name, got, attempts)
+			}
+		})
+	}
 }
 
 // TestReasons checks that none of the reasons lacks a description.

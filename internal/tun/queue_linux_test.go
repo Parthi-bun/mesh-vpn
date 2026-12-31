@@ -76,7 +76,7 @@ func TestLargePackets(t *testing.T) {
 	}
 
 	// The other way, they have to become one packet again, with the same work left to do.
-	if err := device.Write(segments); err != nil {
+	if _, err := device.Write(segments); err != nil {
 		t.Fatal(err)
 	}
 	got := make([]byte, 1<<16)
@@ -107,7 +107,7 @@ func TestSinglePackets(t *testing.T) {
 		if hasChecksum := !bytes.Equal(checksum, []byte{0, 0}); hasChecksum != isComplete {
 			t.Errorf("flags %d: the checksum is % x", flags, checksum)
 		}
-		if err := device.Write(got); err != nil {
+		if _, err := device.Write(got); err != nil {
 			t.Fatal(err)
 		}
 		if back := receive(t, kernel); !bytes.Equal(back, append(make([]byte, prefixSize), got[0]...)) {

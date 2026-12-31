@@ -177,7 +177,10 @@ func (t *loadedTUN) Read(add func(size int) []byte) error {
 	return nil
 }
 
-func (t *loadedTUN) Write(packets [][]byte) error { t.arrived += len(packets); return nil }
+func (t *loadedTUN) Write(packets [][]byte) (failed int, err error) {
+	t.arrived += len(packets)
+	return 0, nil
+}
 
 const packetsAtOnce = 40
 

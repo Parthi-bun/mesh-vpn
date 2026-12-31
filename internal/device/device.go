@@ -58,9 +58,9 @@ type TUN interface {
 	// each one, it calls add with the packet's size, and copies the packet to where add says. That
 	// place is only valid until the next call of add.
 	Read(add func(size int) []byte) error
-	// Write delivers IP packets, and may overwrite them. If there is an error, the others are
-	// delivered nevertheless. Several goroutines may call it at once.
-	Write(packets [][]byte) error
+	// Write delivers IP packets, and may overwrite them. It returns how many it couldn't deliver, and why.
+	// Several goroutines may call it at once.
+	Write(packets [][]byte) (failed int, err error)
 	Close() error
 }
 

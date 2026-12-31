@@ -33,6 +33,8 @@ type timers struct {
 	// many have been sent since there was a reason to.
 	retryHandshake    *timer
 	handshakeAttempts int
+	// unanswered means that the last one hasn't been answered yet, and hasn't been counted as a timeout.
+	unanswered bool
 
 	// answerData sends a keepalive when data has arrived and nothing has been sent
 	// since.
@@ -70,13 +72,23 @@ func (t *timers) stopAll() {
 
 // initiationSent notes that a response is now expected.
 func (p *peer) initiationSent() {
+	p.timers.unanswered = true
 	p.timers.retryHandshake.reset(rekeyTimeout + jitter())
+}
+
+// answerOverdue notes that the last initiation won't be answered any more. If there is none, nothing happens.
+func (p *peer) answerOverdue() {
+	if p.timers.unanswered {
+		p.timers.unanswered = false
+		p.timeouts++
+	}
 }
 
 // handshakeCompleted notes that both sides have the same keys.
 func (p *peer) handshakeCompleted() {
 	p.timers.retryHandshake.stop()
 	p.timers.handshakeAttempts = 0
+	p.timers.unanswered = false
 }
 
 // sessionDerived notes that there are new keys to forget eventually.
@@ -119,9 +131,7 @@ func (p *peer) delayPersistentKeepalive() {
 // Actions, run when a timer expires. The timer holds p.mu.
 
 func (p *peer) retryHandshake() {
-	if p.pending != nil || p.pq != nil && p.pq.out != nil {
-		p.timeouts++ // Otherwise, there has only been a delay before the first attempt.
-	}
+	p.answerOverdue()
 	if p.timers.handshakeAttempts > maxAttempts {
 		if p.pq != nil {
 			p.abandonPendingHandshake()

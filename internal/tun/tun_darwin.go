@@ -158,13 +158,13 @@ func (q *queue) read(add func(size int) []byte) error {
 			copy(add(len(data)), data)
 			return nil
 		}
-		if err := q.write([][]byte{data}); err != nil {
+		if _, err := q.write([][]byte{data}); err != nil {
 			return err
 		}
 	}
 }
 
-func (q *queue) write(packets [][]byte) error {
+func (q *queue) write(packets [][]byte) (failed int, err error) {
 	q.writeMu.Lock()
 	defer q.writeMu.Unlock()
 	var problems []error
@@ -179,5 +179,5 @@ func (q *queue) write(packets [][]byte) error {
 			problems = append(problems, err)
 		}
 	}
-	return errors.Join(problems...)
+	return len(problems), errors.Join(problems...)
 }

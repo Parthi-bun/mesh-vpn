@@ -39,11 +39,11 @@ func (t *tunnel) Read(add func(size int) []byte) error {
 	}
 }
 
-func (t *tunnel) Write(packets [][]byte) error {
+func (t *tunnel) Write(packets [][]byte) (failed int, err error) {
 	for range packets {
 		t.arrived <- struct{}{}
 	}
-	return nil
+	return 0, nil
 }
 
 func (t *tunnel) Close() error { close(t.closed); return nil }

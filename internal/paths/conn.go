@@ -209,8 +209,8 @@ func (c *Conn) Route(key noise.PublicKey) Route {
 	return Route{}
 }
 
-// Lost counts the datagrams that neither a direct path nor the relay has taken. One of them may be
-// kept for a later attempt.
+// Lost counts the datagrams that neither a direct path nor the relay has taken. One that is kept for a
+// later attempt only counts when it is given up.
 func (c *Conn) Lost() uint64 { return c.lost.Load() }
 
 // Run keeps track of this node's external address, until the connection is closed. For that, somebody

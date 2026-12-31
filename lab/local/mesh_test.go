@@ -311,7 +311,7 @@ func newMirror() *mirror {
 	return m
 }
 
-func (m *mirror) Write(packets [][]byte) error {
+func (m *mirror) Write(packets [][]byte) (failed int, err error) {
 	for _, packet := range packets {
 		reflected := bytes.Clone(packet)
 		copy(reflected[12:16], packet[16:20])
@@ -321,7 +321,7 @@ func (m *mirror) Write(packets [][]byte) error {
 		default: // Drop it, like any network would.
 		}
 	}
-	return nil
+	return 0, nil
 }
 
 func (m *mirror) Read(add func(size int) []byte) error {

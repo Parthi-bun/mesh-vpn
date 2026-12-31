@@ -190,6 +190,7 @@ type fakeTUN struct {
 	incoming chan []byte // Packets that came out of it.
 	closed   chan struct{}
 	batch    sync.Mutex // Held while packets are added that the device should read together.
+	broken   error      // Why the system takes no packets, or nil.
 }
 
 func newFakeTUN() *fakeTUN {
@@ -220,11 +221,14 @@ func (t *fakeTUN) Read(add func(size int) []byte) error {
 	}
 }
 
-func (t *fakeTUN) Write(packets [][]byte) error {
+func (t *fakeTUN) Write(packets [][]byte) (failed int, err error) {
+	if t.broken != nil {
+		return len(packets), t.broken
+	}
 	for _, packet := range packets {
 		t.incoming <- bytes.Clone(packet)
 	}
-	return nil
+	return 0, nil
 }
 
 func (t *fakeTUN) Close() error { close(t.closed); return nil }

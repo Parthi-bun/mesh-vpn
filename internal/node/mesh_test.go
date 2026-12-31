@@ -325,15 +325,15 @@ func (t *fakeTUN) Read(add func(size int) []byte) error {
 	}
 }
 
-func (t *fakeTUN) Write(packets [][]byte) error {
-	for _, packet := range packets {
+func (t *fakeTUN) Write(packets [][]byte) (failed int, err error) {
+	for i, packet := range packets {
 		select {
 		case t.incoming <- bytes.Clone(packet):
 		case <-t.closed:
-			return os.ErrClosed
+			return len(packets) - i, os.ErrClosed
 		}
 	}
-	return nil
+	return 0, nil
 }
 
 func (t *fakeTUN) Close() error { t.close(); return nil }

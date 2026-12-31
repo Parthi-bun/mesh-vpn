@@ -147,7 +147,7 @@ func (b *incoming) write() {
 	if len(b.packets) == 0 {
 		return
 	}
-	if err := b.device.tun.Write(b.packets); err != nil {
-		b.device.drop(b.device.log, notDelivered, 1, "error", err) // At least one.
+	if failed, err := b.device.tun.Write(b.packets); err != nil {
+		b.device.drop(b.device.log, notDelivered, failed, "error", err)
 	}
 }

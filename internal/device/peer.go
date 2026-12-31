@@ -376,6 +376,7 @@ func (p *peer) sendInitiation() {
 		}
 		return
 	}
+	p.answerOverdue() // There may be something to send before the timer notices.
 	p.abandonPendingHandshake()
 	p.initiate(p.device.indices.reserve(p), p.psk, false)
 }

@@ -620,9 +620,15 @@ func TestFullRelayQueue(t *testing.T) {
 		near, far := net.Pipe()
 		go a.UseRelay(t.Context(), near)
 		synctest.Wait()
-		for a.sendRelayed(b.key, []byte("filler")) {
+		for range 2 { // The first one leaves the queue sooner or later, which makes room for another.
+			for a.sendRelayed(b.key, []byte("filler")) {
+			}
+			synctest.Wait()
 		}
 		a.send(b, "too much")
+		if a.Lost() != 1 {
+			t.Errorf("%d lost datagrams, want 1", a.Lost())
+		}
 		far.Close()
 		synctest.Wait()
 		a.connectRelay()
@@ -995,11 +1001,77 @@ func TestMoveWithHeldDatagram(t *testing.T) {
 			a.Moved()
 			a.connectRelay()
 			time.Sleep(time.Second)
-			if arrived := len(b.received) == 1; arrived != wanted {
-				t.Errorf("a datagram of %d bytes has arrived: %t, want %t", len(datagram), arrived, wanted)
+			arrived, lost := len(b.received) == 1, a.Lost() == 1
+			if arrived != wanted || lost == wanted {
+				t.Errorf("a datagram of %d bytes has arrived: %t, and is lost: %t", len(datagram), arrived, lost)
 			}
 		})
 	}
+}
+
+// TestLost checks how many datagrams count as lost while there is neither a direct path nor a relay, and how many
+// bytes have gone through the relay.
+func TestLost(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(blocked), n.join(blocked)
+		n.start(a, b)
+		expect := func(lost, relayed int, when string) {
+			t.Helper()
+			synctest.Wait()
+			if got := a.Lost(); got != uint64(lost) {
+				t.Errorf("%s: %d lost datagrams, want %d", when, got, lost)
+			}
+			sent, received := a.Route(b.key).RelaySent, b.Route(a.key).RelayReceived
+			if sent != uint64(relayed) || received != sent {
+				t.Errorf("%s: %d bytes sent through the relay and %d received, want %d", when, sent, received, relayed)
+			}
+		}
+		a.send(b, "12345")
+		expect(0, 5, "with a relay")
+		a.leaveRelay()
+		synctest.Wait()
+		a.send(b, "one")
+		expect(0, 5, "while a datagram is held")
+		a.send(b, "two")
+		expect(1, 5, "after a newer one has replaced it")
+		if err := a.Send([]byte("a series"), 1, a.StandIn(b.key)); err != nil {
+			t.Fatal(err)
+		}
+		expect(2+7, 5, "after a series, of which the first one is held")
+		a.connectRelay()
+		expect(9, 5+1, "with a relay again")
+		a.leaveRelay()
+		synctest.Wait()
+		a.send(b, "three")
+		time.Sleep(2 * idleAfter)
+		expect(10, 6, "after a long time")
+	})
+}
+
+// TestNothingLostInDoubt sends while the only path is in doubt, because the computer may be in another network now.
+// It isn't, so everything arrives.
+func TestNothingLostInDoubt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newInternet(t)
+		a, b := n.join(public), n.join(public)
+		n.start(a, b)
+		talk(a, b, 5*time.Second)
+		for len(b.received) > 0 {
+			<-b.received
+		}
+		a.leaveRelay()
+		a.Moved()
+		for range 2 {
+			if err := a.Send([]byte("hello"), 1, a.StandIn(b.key)); err != nil { // Five datagrams.
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(time.Second)
+		if arrived := len(b.received); arrived < 10 || a.Lost() != 0 {
+			t.Errorf("%d datagrams have arrived, and %d count as lost, want 10 and 0", arrived, a.Lost())
+		}
+	})
 }
 
 func TestUnusableKey(t *testing.T) {
