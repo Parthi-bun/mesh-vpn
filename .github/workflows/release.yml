@@ -47,6 +47,8 @@ jobs:
           done
           cd "$ARCHIVES"
           sha256sum -- *.tar.gz | tee SHA256SUMS
+      - name: Check the licences, and that the settings of whoever builds this don't change the programs
+        run: deploy/check-archives.sh "$RUNNER_TEMP/archives"
       - uses: actions/upload-artifact@v7
         with:
           name: archives

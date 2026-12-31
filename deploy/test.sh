@@ -111,10 +111,6 @@ connected "after the update"
 echo "== Updating both programs from an archive"
 deploy/package.sh linux "$(go env GOARCH)" "$files/programs.tar.gz"
 tar -C "$files" -xzf "$files/programs.tar.gz"
-libraries=$(go version -m "$files"/mesh-vpn/{meshctl,meshd,mesh-control} | awk '$1 == "dep" { print $2 }')
-for library in $libraries; do
-	grep -qF "=== $library: LICENSE" "$files/mesh-vpn/LICENSES.txt" || fail "the licence of $library is missing"
-done
 server=$(run_of mesh-control) member=$(run_of meshd)
 sudo "$files/mesh-vpn/install.sh"
 [ "$(run_of mesh-control)" != "$server" ] || fail "mesh-control still runs the old program"

@@ -141,4 +141,4 @@ This builds such an archive without GitHub:
 deploy/package.sh linux amd64 mesh-vpn.tar.gz
 ```
 
-The programs in it are the same as in the release, byte for byte, if the repository is at the release's tag and nothing in it has been changed. The script builds them with the version of Go that [go.mod](../go.mod) names, whichever one is installed. It also adds the licences of all libraries in the programs.
+The programs in it are the same as in the release, byte for byte, if you run this in a clone of the repository at the release's tag, with nothing changed. In a worktree or without Git, Go can't tell which version it builds, so the programs differ in that. The script builds them with the version of Go that [go.mod](../go.mod) names and with the same settings, whatever is installed and set on your computer. It also adds the licences of all libraries in the programs. [Another script](../deploy/check-archives.sh) checks both for every release.
